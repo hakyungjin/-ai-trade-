@@ -7,6 +7,7 @@
 ├── db.py             # SQLite (trades, events)
 ├── exchange.py       # OKX(ccxt) 조회 + 더미 데이터
 ├── ai_analyzer.py    # pandas 통계 + Gemini/OpenAI 해석
+├── listener.py       # 빅이벤트 리스너 (돌발 뉴스 감시)
 ├── requirements.txt
 └── .env.example
 ```
@@ -33,6 +34,23 @@ streamlit run app.py
 
 브라우저에서 http://localhost:8501 열림. API 키 없이도 **더미 데이터 추가** 버튼으로 전체 기능 테스트 가능.
 
+## 빅이벤트 리스너 (돌발 뉴스)
+
+트럼프 발언, 전쟁·군사 충돌, 연준 긴급 조치, 거래소 해킹 같은 돌발 뉴스를 감시해서 캘린더에 자동 등록하고 알림.
+
+```bash
+python listener.py          # 상시 감시 (앱과 별도 터미널, 기본 60초 간격)
+python listener.py --once   # 한 번만 확인
+```
+앱 탭 2의 **[지금 뉴스 확인]** 버튼으로도 1회 확인 가능.
+
+- **소스 (전부 무료, 키 불필요):** 트럼프 Truth Social 게시물(trumpstruth.org 아카이브 RSS), Google News RSS 검색 4종(트럼프 / 전쟁·지정학 / 연준 / 코인 사고·규제), Cointelegraph, CoinDesk. `LISTENER_EXTRA_FEEDS`로 추가 가능.
+- **중요도:** 키워드 점수로 상/중/하. '상'은 돌발 키워드(전쟁, 미사일, 관세, 긴급, 해킹 등)나 트럼프 본인 게시물일 때만. `listener.py`의 `KEYWORDS`에서 조정.
+- **AI 재분류 (선택):** `LISTENER_AI=1`이면 상/중 헤드라인만 AI로 재분류하고 한 줄 요약.
+- **자동 등록:** '상' + 최근 3시간 내 기사 → 캘린더에 `[자동]` 이벤트 (시각 포함).
+- **텔레그램 알림 (선택, 무료):** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` 설정.
+- **지연:** RSS 특성상 수 분~15분 늦을 수 있음. 초 단위 속보가 필요하면 유료 소스 필요.
+
 ## 테스트
 
 ```bash
@@ -45,7 +63,8 @@ OKX·AI는 가짜 응답으로 테스트해서 키가 없어도 돌아감. 실�
 - `tests/test_exchange.py`: 읽기 전용 키 체크, 선물 파싱, 현물 평단·수수료·부분체결, 페이지네이션
 - `tests/test_db.py`: 중복 저장, 재조회 시 복기 유지, 이벤트, AI 기록, 예전 DB 마이그레이션
 - `tests/test_ai.py`: AI 제공자 선택, Gemini/OpenAI 호출 (mock)
-- `tests/test_app.py`: 화면 동작 (복기 저장, 손절가 검증, 필터, 이벤트, AI 버튼)
+- `tests/test_listener.py`: 키워드 점수(오탐 방지 포함), RSS 파싱, 중복 제거, 자동 등록, 알림, AI 재분류
+- `tests/test_app.py`: 화면 동작 (복기 저장, 손절가 검증, 필터, 이벤트, AI 버튼, 뉴스 확인 버튼)
 
 ## 참고
 - **OKX API 키는 읽기(Read) 권한만.** 앱이 조회 전에 키 권한을 확인해서 거래(trade)·출금(withdraw) 권한이 있으면 조회를 거부함. 코드에서 호출하는 OKX API는 계정 설정·포지션 히스토리·체결 히스토리 조회 3개뿐.

@@ -69,3 +69,17 @@ def test_migrates_old_schema(tmp_db):
     t = db.load_trades()
     assert {"r_multiple", "holding_min", "roe_pct"} <= set(t.columns)
     assert t.iloc[0]["memo"] == "옛 메모"
+
+
+def test_events_migration_adds_listener_columns(tmp_db):
+    tmp_db.unlink()
+    conn = sqlite3.connect(tmp_db)
+    conn.execute("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_date TEXT NOT NULL, "
+                 "name TEXT NOT NULL, importance TEXT NOT NULL, memo TEXT DEFAULT '')")
+    conn.execute("INSERT INTO events (event_date, name, importance) VALUES ('2026-01-01', 'CPI', '상')")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    ev = db.load_events()
+    assert {"event_time", "source", "url"} <= set(ev.columns)
+    assert ev.iloc[0]["source"] == "manual"

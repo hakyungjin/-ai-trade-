@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 import ai_analyzer  # noqa: E402
 import db  # noqa: E402
 import exchange  # noqa: E402
+import listener  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +26,10 @@ def no_dotenv(monkeypatch):
     """로컬 .env가 테스트 환경변수를 덮어쓰지 않게."""
     monkeypatch.setattr(ai_analyzer, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setattr(exchange, "load_dotenv", lambda *a, **k: None)
-    for k in ("AI_PROVIDER", "GEMINI_API_KEY", "OPENAI_API_KEY", "OKX_API_KEY", "OKX_SECRET", "OKX_PASSPHRASE"):
+    monkeypatch.setattr(listener, "load_dotenv", lambda *a, **k: None)
+    for k in ("AI_PROVIDER", "GEMINI_API_KEY", "OPENAI_API_KEY", "OKX_API_KEY", "OKX_SECRET", "OKX_PASSPHRASE",
+              "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "LISTENER_AI", "LISTENER_ALERT_LEVELS",
+              "LISTENER_MAX_AGE_MIN", "LISTENER_EXTRA_FEEDS"):
         monkeypatch.delenv(k, raising=False)
 
 

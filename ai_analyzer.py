@@ -156,13 +156,9 @@ def get_provider() -> str:
     raise ValueError(".env에 GEMINI_API_KEY 또는 OPENAI_API_KEY를 넣어주세요.")
 
 
-def run_ai_analysis(stats: dict, memos: list[str]) -> tuple[str, str]:
-    """(provider, 결과 마크다운) 반환."""
+def _generate(prompt: str, temperature: float = 0.3) -> tuple[str, str]:
+    """선택된 AI로 텍스트 생성. (provider, text)."""
     provider = get_provider()
-    prompt = PROMPT.format(
-        stats=json.dumps(stats, ensure_ascii=False, indent=2),
-        memos="\n".join(f"- {m}" for m in memos) or "(없음)",
-    )
     if provider == "gemini":
         from google import genai
 
@@ -178,6 +174,43 @@ def run_ai_analysis(stats: dict, memos: list[str]) -> tuple[str, str]:
     res = client.chat.completions.create(
         model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
+        temperature=temperature,
     )
     return provider, res.choices[0].message.content
+
+
+def run_ai_analysis(stats: dict, memos: list[str]) -> tuple[str, str]:
+    """(provider, 결과 마크다운) 반환."""
+    prompt = PROMPT.format(
+        stats=json.dumps(stats, ensure_ascii=False, indent=2),
+        memos="\n".join(f"- {m}" for m in memos) or "(없음)",
+    )
+    return _generate(prompt)
+
+
+HEADLINE_PROMPT = """너는 코인 트레이더를 위한 속보 분류기다. 아래 헤드라인이 비트코인/코인 시장을 몇 시간 안에 크게 움직일 만한지 판단해라.
+- 상: 전쟁/군사 충돌 개시, 대통령의 관세·코인·연준 관련 돌발 발언, 연준 긴급 조치, 대형 거래소 해킹/파산, 주요 규제 결정 등 즉시 변동성 유발
+- 중: 시장에 영향은 있지만 예정된 일정이거나 파급이 제한적
+- 하: 일반 뉴스, 분석 기사, 이미 알려진 내용
+
+출처: {source}
+헤드라인: {title}
+
+JSON 한 줄로만 답해라: {{"importance": "상|중|하", "impact": "호재|악재|중립", "summary": "한국어 한 줄 요약(40자 이내)"}}"""
+
+
+def classify_headline(title: str, source: str) -> dict:
+    """AI로 헤드라인 중요도 분류. 실패 시 빈 dict."""
+    _, text = _generate(HEADLINE_PROMPT.format(title=title, source=source), temperature=0)
+    try:
+        data = json.loads(text[text.index("{"): text.rindex("}") + 1])
+    except ValueError:
+        return {}
+    out = {}
+    if data.get("importance") in ("상", "중", "하"):
+        out["importance"] = data["importance"]
+    if data.get("impact") in ("호재", "악재", "중립"):
+        out["impact"] = data["impact"]
+    if data.get("summary"):
+        out["summary"] = str(data["summary"])[:100]
+    return out
