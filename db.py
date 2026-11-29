@@ -48,6 +48,14 @@ def init_db():
                 importance  TEXT NOT NULL,               -- 상 / 중 / 하
                 memo        TEXT DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS analyses (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at  TEXT NOT NULL,
+                period      TEXT,
+                provider    TEXT,
+                stats_json  TEXT,
+                result      TEXT
+            );
             """
         )
 
@@ -59,12 +67,12 @@ def insert_trades(rows: list[dict]) -> int:
         return 0
     cols = [
         "trade_key", "traded_at", "symbol", "market", "side", "entry_price",
-        "exit_price", "qty", "pnl", "pnl_pct", "source", "tags", "rule_followed", "memo",
+        "exit_price", "qty", "pnl", "pnl_pct", "source", "tags", "rule_followed", "memo", "reviewed_at",
     ]
     sql = f"INSERT OR IGNORE INTO trades ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
     with get_conn() as conn:
         before = conn.total_changes
-        conn.executemany(sql, [tuple(r.get(c, "") for c in cols) for r in rows])
+        conn.executemany(sql, [tuple(r.get(c, None if c == "reviewed_at" else "") for c in cols) for r in rows])
         return conn.total_changes - before
 
 
@@ -103,3 +111,17 @@ def delete_event(event_id: int):
 def load_events() -> pd.DataFrame:
     with get_conn() as conn:
         return pd.read_sql("SELECT * FROM events ORDER BY event_date", conn)
+
+
+# ---------- AI 분석 기록 ----------
+def save_analysis(period: str, provider: str, stats_json: str, result: str):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO analyses (created_at, period, provider, stats_json, result) VALUES (?,?,?,?,?)",
+            (datetime.now().strftime("%Y-%m-%d %H:%M"), period, provider, stats_json, result),
+        )
+
+
+def load_analyses(limit: int = 10) -> pd.DataFrame:
+    with get_conn() as conn:
+        return pd.read_sql("SELECT * FROM analyses ORDER BY id DESC LIMIT ?", conn, params=(limit,))

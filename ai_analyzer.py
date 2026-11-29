@@ -1,6 +1,7 @@
 """pandas 통계 계산 + AI(Gemini / OpenAI) 해석."""
 import json
 import os
+from datetime import date, timedelta
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -12,7 +13,7 @@ load_dotenv()
 def _summary(df: pd.DataFrame) -> dict:
     """승률, 평균 손익비, 총 손익."""
     if df.empty:
-        return {"trades": 0, "win_rate": 0.0, "payoff_ratio": None, "total_pnl": 0.0}
+        return {"trades": 0, "win_rate": 0.0, "payoff_ratio": None, "avg_win": 0.0, "avg_loss": 0.0, "total_pnl": 0.0}
     wins, losses = df[df["pnl"] > 0], df[df["pnl"] < 0]
     avg_win = wins["pnl"].mean() if len(wins) else 0.0
     avg_loss = abs(losses["pnl"].mean()) if len(losses) else 0.0
@@ -26,37 +27,69 @@ def _summary(df: pd.DataFrame) -> dict:
     }
 
 
-def compute_stats(trades: pd.DataFrame, events: pd.DataFrame) -> dict:
+def _by(df: pd.DataFrame, col: str) -> list[dict]:
+    rows = [{"key": k, **_summary(g)} for k, g in df.groupby(col)]
+    return sorted(rows, key=lambda r: r["total_pnl"])
+
+
+def _risk(df: pd.DataFrame) -> dict:
+    """최대 연속 손실, 최대 낙폭(누적 손익 기준)."""
+    s = df.sort_values("traded_at")["pnl"]
+    streak = best = 0
+    for p in s:
+        streak = streak + 1 if p < 0 else 0
+        best = max(best, streak)
+    cum = s.cumsum()
+    return {"max_consecutive_losses": best, "max_drawdown": round(float((cum - cum.cummax()).min()), 2)}
+
+
+def event_dates(events: pd.DataFrame, include_next_day: bool, high_only: bool = False) -> set[str]:
+    """이벤트 날짜 집합. 미국 지표는 KST 밤~새벽 발표라 다음날까지 포함하는 옵션."""
+    if events.empty:
+        return set()
+    ev = events[events["importance"] == "상"] if high_only else events
+    out = set()
+    for d in ev["event_date"]:
+        out.add(d)
+        if include_next_day:
+            out.add((date.fromisoformat(d) + timedelta(days=1)).isoformat())
+    return out
+
+
+def compute_stats(trades: pd.DataFrame, events: pd.DataFrame, include_next_day: bool = True) -> dict:
     if trades.empty:
-        return {"overall": _summary(trades), "by_tag": [], "event_vs_normal": {}, "rule": {}}
+        return {"overall": _summary(trades)}
 
     df = trades.copy()
     df["date"] = df["traded_at"].str[:10]
+    df["rule_followed"] = df["rule_followed"].fillna("").replace("", "미입력")
 
-    # 태그별 (한 매매에 태그 여러 개면 각각 집계)
     tagged = df.assign(tag=df["tags"].fillna("").str.split()).explode("tag")
     tagged = tagged[tagged["tag"].notna() & (tagged["tag"] != "")]
-    by_tag = [{"tag": tag, **_summary(g)} for tag, g in tagged.groupby("tag")]
-    by_tag.sort(key=lambda r: r["total_pnl"])
 
-    # 빅이벤트 당일 vs 평상시
-    event_dates = set(events["event_date"]) if not events.empty else set()
-    on_event = df["date"].isin(event_dates)
-
-    # 원칙 준수 O vs X
-    rule = {k: _summary(df[df["rule_followed"] == k]) for k in ("O", "X")}
+    on_event = df["date"].isin(event_dates(events, include_next_day))
+    on_high = df["date"].isin(event_dates(events, include_next_day, high_only=True))
 
     return {
-        "overall": _summary(df),
-        "by_tag": by_tag,
-        "event_vs_normal": {"event_day": _summary(df[on_event]), "normal_day": _summary(df[~on_event])},
-        "rule": rule,
+        "overall": {**_summary(df), **_risk(df)},
+        "by_tag": _by(tagged, "tag") if not tagged.empty else [],
+        "by_side": _by(df, "side"),
+        "by_symbol": _by(df, "symbol"),
+        "by_rule": _by(df, "rule_followed"),
+        "event_vs_normal": {
+            "window": "이벤트 당일+익일" if include_next_day else "이벤트 당일",
+            "event_day": _summary(df[on_event]),
+            "high_importance_event_day": _summary(df[on_high]),
+            "normal_day": _summary(df[~on_event]),
+        },
     }
 
 
 # ---------- AI ----------
 PROMPT = """너는 냉정한 트레이딩 코치다. 아래는 한 트레이더의 코인 매매 통계(이미 정확히 계산된 값)와 최근 복기 메모다.
 숫자를 근거로만 판단하고, 칭찬/위로 없이 객관적이고 직설적으로 한국어로 답해라. 통계에 없는 내용은 지어내지 마라.
+표본이 5건 미만인 그룹은 근거로 쓰지 말고, 쓰더라도 '표본 부족'이라고 밝혀라.
+손익 단위는 USDT, win_rate는 %, payoff_ratio는 평균이익/평균손실이다.
 
 [통계 JSON]
 {stats}
@@ -72,13 +105,14 @@ PROMPT = """너는 냉정한 트레이딩 코치다. 아래는 한 트레이더�
 - (1가지, 근거 수치 포함)
 
 ### 3. 다음 매매 행동 지침
-1. (한 줄)
+1. (한 줄, 구체적인 규칙 형태)
 2. (한 줄)
 3. (한 줄)
 """
 
 
-def _provider() -> str:
+def get_provider() -> str:
+    load_dotenv(override=True)  # 앱 실행 중 .env 수정해도 반영
     p = os.getenv("AI_PROVIDER", "").lower()
     if p in ("gemini", "openai"):
         return p
@@ -89,19 +123,21 @@ def _provider() -> str:
     raise ValueError(".env에 GEMINI_API_KEY 또는 OPENAI_API_KEY를 넣어주세요.")
 
 
-def run_ai_analysis(stats: dict, memos: list[str]) -> str:
+def run_ai_analysis(stats: dict, memos: list[str]) -> tuple[str, str]:
+    """(provider, 결과 마크다운) 반환."""
+    provider = get_provider()
     prompt = PROMPT.format(
         stats=json.dumps(stats, ensure_ascii=False, indent=2),
         memos="\n".join(f"- {m}" for m in memos) or "(없음)",
     )
-    if _provider() == "gemini":
+    if provider == "gemini":
         from google import genai
 
         client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
         res = client.models.generate_content(
             model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"), contents=prompt
         )
-        return res.text
+        return provider, res.text
 
     from openai import OpenAI
 
@@ -111,4 +147,4 @@ def run_ai_analysis(stats: dict, memos: list[str]) -> str:
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
     )
-    return res.choices[0].message.content
+    return provider, res.choices[0].message.content

@@ -1,7 +1,7 @@
 """OKX 연동 (ccxt.okx) + 테스트용 더미 데이터.
 
 - 선물(swap): OKX 포지션 히스토리 = 진입가/청산가/실현손익이 이미 짝지어진 '청산된 포지션' 단위
-- 현물(spot): 체결 내역을 주문 단위로 합친 뒤, 매도 시점에 평균단가 대비 손익을 계산 (수수료 제외)
+- 현물(spot): 체결 내역을 주문 단위로 합친 뒤, 매도 시점에 평균단가 대비 손익을 계산 (매수/매도 수수료 반영)
 """
 import os
 import random
@@ -29,6 +29,7 @@ def _pct(entry: float, exit_: float, side: str) -> float:
 
 
 def make_okx() -> ccxt.okx:
+    load_dotenv(override=True)  # 앱 실행 중 .env 수정해도 반영
     key, secret, passphrase = (
         os.getenv("OKX_API_KEY"), os.getenv("OKX_SECRET"), os.getenv("OKX_PASSPHRASE"),
     )
@@ -79,28 +80,39 @@ def fetch_spot_trades(ex: ccxt.okx) -> list[dict]:
     if not fills:
         return []
     df = pd.DataFrame(fills)
+    for col in ("fee", "feeCcy"):
+        if col not in df:
+            df[col] = "0" if col == "fee" else ""
     df["px"], df["sz"], df["ts"] = df["fillPx"].astype(float), df["fillSz"].astype(float), df["ts"].astype(int)
+    df["fee"] = pd.to_numeric(df["fee"], errors="coerce").fillna(0.0)  # OKX: 수수료는 음수
     df["notional"] = df["px"] * df["sz"]
+    base, quote = df["instId"].str.split("-").str[0], df["instId"].str.split("-").str[1]
+    df["fee_base"] = df["fee"].where(df["feeCcy"] == base, 0.0)
+    df["fee_quote"] = df["fee"].where(df["feeCcy"] == quote, 0.0)
     # 부분 체결들을 주문 단위로 합치기
     orders = (
         df.groupby(["ordId", "instId", "side"], as_index=False)
-        .agg(sz=("sz", "sum"), notional=("notional", "sum"), ts=("ts", "max"))
+        .agg(sz=("sz", "sum"), notional=("notional", "sum"), ts=("ts", "max"),
+             fee_base=("fee_base", "sum"), fee_quote=("fee_quote", "sum"))
         .sort_values("ts")
     )
     orders["px"] = orders["notional"] / orders["sz"]
 
-    book: dict[str, list[float]] = {}  # instId -> [보유수량, 평균단가]
+    book: dict[str, list[float]] = {}  # instId -> [보유수량, 평균단가(수수료 포함)]
     trades = []
     for o in orders.itertuples():
         qty, avg = book.get(o.instId, [0.0, 0.0])
         if o.side == "buy":
-            new_qty = qty + o.sz
-            book[o.instId] = [new_qty, (qty * avg + o.sz * o.px) / new_qty]
+            got = o.sz + o.fee_base             # 매수 수수료가 코인으로 빠지면 받은 수량 감소
+            cost = o.notional - o.fee_quote     # USDT로 빠지면 원가 증가
+            new_qty = qty + got
+            book[o.instId] = [new_qty, (qty * avg + cost) / new_qty]
             continue
         matched = min(o.sz, qty)
         if matched <= 0:  # 조회 기간 이전에 산 물량 → 평단을 모르니 건너뜀
             continue
         book[o.instId] = [qty - matched, avg]
+        proceeds = o.px * matched + o.fee_quote * (matched / o.sz)  # 매도 수수료 차감
         trades.append({
             "trade_key": f"spot-{o.ordId}",
             "traded_at": _kst(o.ts),
@@ -110,7 +122,7 @@ def fetch_spot_trades(ex: ccxt.okx) -> list[dict]:
             "entry_price": round(avg, 8),
             "exit_price": round(o.px, 8),
             "qty": matched,
-            "pnl": round((o.px - avg) * matched, 4),
+            "pnl": round(proceeds - avg * matched, 4),
             "pnl_pct": _pct(avg, o.px, "long"),
             "source": "okx",
         })
@@ -166,6 +178,7 @@ def make_dummy_trades(n: int = 30) -> list[dict]:
             "tags": tag,
             "rule_followed": ("X" if tag == "#뇌동매매" else random.choice(["O", "O", "X"])) if reviewed else "",
             "memo": random.choice(DUMMY_MEMOS) if reviewed else "",
+            "reviewed_at": when.strftime("%Y-%m-%d %H:%M") if reviewed else None,
         })
     return trades
 
