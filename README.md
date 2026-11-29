@@ -33,6 +33,20 @@ streamlit run app.py
 
 브라우저에서 http://localhost:8501 열림. API 키 없이도 **더미 데이터 추가** 버튼으로 전체 기능 테스트 가능.
 
+## 테스트
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+OKX·AI는 가짜 응답으로 테스트해서 키가 없어도 돌아감. 실제 `trading.db`는 안 건드림(임시 DB 사용).
+
+- `tests/test_stats.py`: 승률·손익비·R·MDD·연속손실·이벤트 구간·태그/보유시간 집계
+- `tests/test_exchange.py`: 읽기 전용 키 체크, 선물 파싱, 현물 평단·수수료·부분체결, 페이지네이션
+- `tests/test_db.py`: 중복 저장, 재조회 시 복기 유지, 이벤트, AI 기록, 예전 DB 마이그레이션
+- `tests/test_ai.py`: AI 제공자 선택, Gemini/OpenAI 호출 (mock)
+- `tests/test_app.py`: 화면 동작 (복기 저장, 손절가 검증, 필터, 이벤트, AI 버튼)
+
 ## 참고
 - **OKX API 키는 읽기(Read) 권한만.** 앱이 조회 전에 키 권한을 확인해서 거래(trade)·출금(withdraw) 권한이 있으면 조회를 거부함. 코드에서 호출하는 OKX API는 계정 설정·포지션 히스토리·체결 히스토리 조회 3개뿐.
 - 선물(swap): OKX 포지션 히스토리(청산된 포지션 단위, 최근 3개월) 기준. 손익 = OKX 실현손익(수수료 포함).

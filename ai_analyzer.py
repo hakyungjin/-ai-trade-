@@ -38,13 +38,13 @@ def _summary(df: pd.DataFrame) -> dict:
     return {
         "trades": int(len(df)),
         "win_rate": round(len(wins) / len(df) * 100, 1),
-        "payoff_ratio": round(avg_win / avg_loss, 2) if avg_loss else None,  # 평균 이익 / 평균 손실
-        "avg_win": round(avg_win, 2),
-        "avg_loss": round(-avg_loss, 2),
-        "total_pnl": round(df["pnl"].sum(), 2),
-        "avg_r": round(r.mean(), 2) if len(r) else None,  # 손절가 입력한 매매만
+        "payoff_ratio": round(float(avg_win / avg_loss), 2) if avg_loss else None,  # 평균 이익 / 평균 손실
+        "avg_win": round(float(avg_win), 2),
+        "avg_loss": round(-float(avg_loss), 2),
+        "total_pnl": round(float(df["pnl"].sum()), 2),
+        "avg_r": round(float(r.mean()), 2) if len(r) else None,  # 손절가 입력한 매매만
         "r_trades": int(len(r)),
-        "avg_holding_min": round(hold.median(), 1) if len(hold) else None,  # 중앙값
+        "avg_holding_min": round(float(hold.median()), 1) if len(hold) else None,  # 중앙값
     }
 
 
@@ -65,7 +65,7 @@ def _risk(df: pd.DataFrame) -> dict:
     return {
         "max_consecutive_losses": best,
         "max_drawdown": round(float((cum - cum.cummax()).min()), 2),
-        "total_r": round(r.sum(), 2) if len(r) else None,
+        "total_r": round(float(r.sum()), 2) if len(r) else None,
         "stop_overrun_trades": int((r < -1.2).sum()),  # 계획 손절보다 20% 넘게 더 잃은 매매 = 손절 미준수 의심
     }
 

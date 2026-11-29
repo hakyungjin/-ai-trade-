@@ -285,15 +285,12 @@ with tab3:
             st.caption("복기에서 태그를 달면 여기에 집계됩니다.")
 
         st.divider()
-        memos = (
-            trades[trades["memo"].fillna("") != ""]
-            .head(20)
-            .apply(lambda r: f"{r['traded_at'][:10]} {r['symbol']} {r['side']} {r['pnl']:+.2f} "
-                             + (f"{r['r_multiple']:+.2f}R " if pd.notna(r["r_multiple"]) else "")
-                             + f"보유{fmt_holding(r['holding_min'])} "
-                             f"{r['tags']} 원칙{r['rule_followed'] or '-'}: {r['memo']}", axis=1)
-            .tolist()
-        )
+        memos = [  # 메모 없는 매매만 있을 때도 안전하게 (빈 리스트)
+            f"{r['traded_at'][:10]} {r['symbol']} {r['side']} {r['pnl']:+.2f} "
+            + (f"{r['r_multiple']:+.2f}R " if pd.notna(r["r_multiple"]) else "")
+            + f"보유{fmt_holding(r['holding_min'])} {r['tags']} 원칙{r['rule_followed'] or '-'}: {r['memo']}"
+            for _, r in trades[trades["memo"].fillna("") != ""].head(20).iterrows()
+        ]
         if o["trades"] < 20:
             st.caption(f"⚠️ 매매 {o['trades']}건: 표본이 적어서 AI 해석은 참고만 하세요.")
         with st.expander("AI에 보내는 데이터 보기"):
