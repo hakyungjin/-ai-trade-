@@ -1,6 +1,6 @@
 """OKX 연동 (ccxt.okx, 읽기 전용) + 테스트용 더미 데이터.
 
-- 조회 API 2개(포지션 히스토리, 체결 히스토리)만 호출. 주문/출금 API는 코드에 없음.
+- 조회 API만 호출 (계정 설정, 포지션 히스토리, 체결 히스토리, 현재 포지션, 잔고). 주문/출금 API는 코드에 없음.
 - 키에 거래(trade)·출금(withdraw) 권한이 있으면 조회 자체를 거부.
 
 - USDT 페어만 가져옴 (가격·손익 단위 통일). 코인 마진 선물, ETH-BTC 같은 페어는 건너뜀
@@ -183,6 +183,128 @@ def fetch_okx_trades(include_spot: bool = True, include_swap: bool = True) -> tu
     if include_spot:
         trades += fetch_spot_trades(ex, skipped)
     return trades, sorted(skipped)
+
+
+# ---------- 현재 포지션 / 잔고 ----------
+DUST_USDT = 1.0  # 이보다 작은 현물 잔고는 숨김
+
+
+def _f(v) -> float | None:
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_positions(rows: list[dict], now_ms: int | None = None) -> tuple[list[dict], list[str]]:
+    """OKX /account/positions → (USDT 선물 포지션, 건너뛴 상품)."""
+    now_ms = now_ms or int(datetime.now().timestamp() * 1000)
+    out, skipped = [], []
+    for p in rows:
+        size = _f(p.get("pos")) or 0.0
+        if not size:
+            continue
+        if not is_usdt(p["instId"]):
+            skipped.append(p["instId"])
+            continue
+        pos_side = p.get("posSide", "net")
+        side = pos_side if pos_side in ("long", "short") else ("long" if size > 0 else "short")  # net 모드는 부호로
+        mark, liq = _f(p.get("markPx")), _f(p.get("liqPx"))
+        liq_dist = None
+        if mark and liq:  # 청산가까지 남은 거리 (%)
+            liq_dist = round(((mark - liq) / mark if side == "long" else (liq - mark) / mark) * 100, 2)
+        c_time = int(p.get("cTime") or now_ms)
+        out.append({
+            "symbol": p["instId"],
+            "side": side,
+            "contracts": abs(size),
+            "notional": round(abs(_f(p.get("notionalUsd")) or 0.0), 2),
+            "entry_price": _f(p.get("avgPx")),
+            "mark_price": mark,
+            "liq_price": liq,
+            "liq_distance_pct": liq_dist,
+            "upl": round(_f(p.get("upl")) or 0.0, 4),
+            "roe_pct": round((_f(p.get("uplRatio")) or 0.0) * 100, 2),
+            "leverage": _f(p.get("lever")),
+            "margin_mode": p.get("mgnMode", ""),
+            "margin": _f(p.get("margin")) or _f(p.get("imr")),
+            "opened_at": _kst(c_time),
+            "holding_min": round((now_ms - c_time) / 60000, 1),
+        })
+    out.sort(key=lambda x: -x["notional"])
+    return out, skipped
+
+
+def parse_balance(data: dict) -> dict:
+    """OKX /account/balance → 계좌 요약 + 현물 보유 (USDT 환산)."""
+    details = data.get("details", [])
+    usdt = next((d for d in details if d.get("ccy") == QUOTE), {})
+    spot = []
+    for d in details:
+        value = _f(d.get("eqUsd")) or 0.0
+        if d.get("ccy") == QUOTE or value < DUST_USDT:
+            continue
+        spot.append({
+            "coin": d["ccy"],
+            "amount": _f(d.get("eq")),
+            "value": round(value, 2),
+            "avg_price": _f(d.get("accAvgPx")) or _f(d.get("openAvgPx")),  # 계정 설정에 따라 없을 수 있음
+            "upl": _f(d.get("spotUpl")),
+            "upl_pct": round(_f(d.get("spotUplRatio")) * 100, 2) if _f(d.get("spotUplRatio")) is not None else None,
+        })
+    spot.sort(key=lambda x: -x["value"])
+    return {
+        "total_equity": round(_f(data.get("totalEq")) or 0.0, 2),   # OKX는 USD 환산값 (≈USDT)
+        "usdt_equity": round(_f(usdt.get("eq")) or 0.0, 2),
+        "usdt_available": round(_f(usdt.get("availBal")) or _f(usdt.get("availEq")) or 0.0, 2),
+        "spot": spot,
+    }
+
+
+def fetch_positions() -> dict:
+    """현재 열린 선물 포지션 + 현물 보유 + 계좌 요약. 읽기 전용."""
+    ex = make_okx()
+    positions, skipped = parse_positions(ex.private_get_account_positions({"instType": "SWAP"}).get("data", []))
+    balance = parse_balance((ex.private_get_account_balance().get("data") or [{}])[0])
+    return {
+        "positions": positions,
+        "skipped_non_usdt": skipped,
+        "account": {**{k: v for k, v in balance.items() if k != "spot"},
+                    "upl_total": round(sum(p["upl"] for p in positions), 2)},
+        "spot": balance["spot"],
+        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def make_demo_positions() -> dict:
+    """키 없이 화면 확인용 샘플 (매번 가격이 조금씩 움직임)."""
+    now_ms = int(datetime.now().timestamp() * 1000)
+    rows = []
+    for inst, side, avg, lev, ctr, hours in (
+        ("BTC-USDT-SWAP", "long", 95200, 10, 12, 5), ("ETH-USDT-SWAP", "short", 3420, 5, 30, 26),
+        ("SOL-USDT-SWAP", "long", 182.4, 3, 8, 0.6),
+    ):
+        mark = avg * (1 + random.uniform(-0.02, 0.02))
+        ct_val = {"BTC": 0.01, "ETH": 0.1, "SOL": 1}[inst.split("-")[0]]
+        qty = ctr * ct_val
+        upl = (mark - avg) * qty * (1 if side == "long" else -1)
+        margin = avg * qty / lev
+        liq = avg * (1 - 0.9 / lev) if side == "long" else avg * (1 + 0.9 / lev)
+        rows.append({"instId": inst, "posSide": side, "pos": str(ctr), "avgPx": str(avg), "markPx": str(mark),
+                     "liqPx": str(liq), "upl": str(upl), "uplRatio": str(upl / margin), "lever": str(lev),
+                     "mgnMode": "cross", "margin": str(margin), "notionalUsd": str(mark * qty),
+                     "cTime": str(int(now_ms - hours * 3_600_000))})
+    positions, _ = parse_positions(rows, now_ms)
+    balance = parse_balance({"totalEq": "12850.4", "details": [
+        {"ccy": "USDT", "eq": "8120.55", "availBal": "6012.3", "eqUsd": "8120.55"},
+        {"ccy": "BTC", "eq": "0.035", "eqUsd": str(0.035 * 95800), "accAvgPx": "91000",
+         "spotUpl": str(0.035 * 4800), "spotUplRatio": "0.0527"},
+        {"ccy": "DOGE", "eq": "3", "eqUsd": "0.4"},
+    ]})
+    return {"positions": positions, "skipped_non_usdt": [],
+            "account": {**{k: v for k, v in balance.items() if k != "spot"},
+                        "upl_total": round(sum(p["upl"] for p in positions), 2)},
+            "spot": balance["spot"], "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "demo": True}
 
 
 # ---------- 더미 데이터 ----------

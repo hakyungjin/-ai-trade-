@@ -114,3 +114,39 @@ export interface Analysis {
   provider: string;
   result: string;
 }
+
+export interface Position {
+  symbol: string;
+  side: "long" | "short";
+  contracts: number;
+  notional: number;
+  entry_price: number | null;
+  mark_price: number | null;
+  liq_price: number | null;
+  liq_distance_pct: number | null;
+  upl: number;
+  roe_pct: number;
+  leverage: number | null;
+  margin_mode: string;
+  margin: number | null;
+  opened_at: string;
+  holding_min: number;
+}
+
+export interface SpotHolding {
+  coin: string;
+  amount: number | null;
+  value: number;
+  avg_price: number | null;
+  upl: number | null;
+  upl_pct: number | null;
+}
+
+export interface PositionsResponse {
+  positions: Position[];
+  skipped_non_usdt: string[];
+  account: { total_equity: number; usdt_equity: number; usdt_available: number; upl_total: number };
+  spot: SpotHolding[];
+  fetched_at: string;
+  demo?: boolean;
+}

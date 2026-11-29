@@ -132,6 +132,19 @@ def save_review(trade_id: int, body: ReviewIn):
     return {"id": trade_id, "r_multiple": r}
 
 
+# ======================= 현재 포지션 =======================
+@app.get("/api/positions")
+def get_positions(demo: bool = False):
+    if demo:
+        return exchange.make_demo_positions()
+    try:
+        return exchange.fetch_positions()
+    except (ValueError, PermissionError) as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"OKX 조회 실패: {e}") from e
+
+
 # ======================= 빅이벤트 =======================
 class EventIn(BaseModel):
     event_date: date

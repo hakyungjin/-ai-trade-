@@ -1,5 +1,5 @@
 import type {
-  Analysis, DailyPnl, EventRow, Importance, Market, NewsItem, Period, StatsResponse, TradesResponse,
+  Analysis, DailyPnl, EventRow, Importance, Market, NewsItem, Period, PositionsResponse, StatsResponse, TradesResponse,
 } from "./types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -35,6 +35,8 @@ export const api = {
   deleteDummy: () => req<{ deleted: number }>("/api/trades/dummy", { method: "DELETE" }),
   saveReview: (id: number, body: { tags: string[]; rule_followed: string; memo: string; stop_price: number | null }) =>
     req<{ id: number; r_multiple: number | null }>(`/api/trades/${id}/review`, { method: "PUT", ...json(body) }),
+
+  positions: (demo: boolean) => req<PositionsResponse>(`/api/positions${demo ? "?demo=true" : ""}`),
 
   events: () => req<{ events: EventRow[]; upcoming: EventRow[] }>("/api/events"),
   addEvent: (body: { event_date: string; name: string; importance: Importance; memo: string }) =>
