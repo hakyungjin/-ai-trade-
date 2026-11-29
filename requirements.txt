@@ -1,0 +1,6 @@
+streamlit>=1.50
+pandas>=2.2
+ccxt>=4.4
+python-dotenv>=1.0
+google-genai>=1.0
+openai>=1.50
