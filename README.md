@@ -1,38 +1,60 @@
 # OKX 매매일지 · 복기 · 빅이벤트 · AI 해석
 
-로컬에서 돌리는 Streamlit 단일 앱. 데이터는 `trading.db`(SQLite)에 자동 저장.
+내 PC에서 돌리는 매매일지. 화면은 React, 데이터·로직은 Python API 서버(FastAPI), 저장은 `trading.db`(SQLite).
+매매는 OKX에서 직접 하고, 이 앱은 끝난 매매를 가져와 복기·분석만 함 (OKX 키는 읽기 전용만 허용).
 
 ```
-├── app.py            # Streamlit UI (탭 3개)
-├── db.py             # SQLite (trades, events)
-├── exchange.py       # OKX(ccxt) 조회 + 더미 데이터
+├── api.py            # API 서버 (FastAPI) + 빌드된 화면 제공
+├── db.py             # SQLite (trades, events, news, analyses)
+├── exchange.py       # OKX(ccxt, 읽기 전용) 조회 + 더미 데이터
 ├── ai_analyzer.py    # pandas 통계 + Gemini/OpenAI 해석
 ├── listener.py       # 빅이벤트 리스너 (돌발 뉴스 감시)
+├── frontend/         # React + TypeScript + Vite + Tailwind + Recharts
+├── tests/            # pytest
 ├── requirements.txt
 └── .env.example
 ```
 
-## 실행
+## 설치 (처음 한 번)
 
-**macOS / Linux**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # 키 입력
-streamlit run app.py
-```
+필요: Python 3.10+, Node.js 20+
 
 **Windows (PowerShell)**
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env      # 키 입력
-streamlit run app.py
+copy .env.example .env        # 키 입력
+cd frontend; npm install; npm run build; cd ..
 ```
 
-브라우저에서 http://localhost:8501 열림. API 키 없이도 **더미 데이터 추가** 버튼으로 전체 기능 테스트 가능.
+**macOS / Linux**
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # 키 입력
+(cd frontend && npm install && npm run build)
+```
+
+## 실행
+
+```bash
+python api.py                 # → http://localhost:8000
+python listener.py            # (선택) 실시간 돌발 뉴스 감시, 별도 터미널
+```
+API 키 없이도 화면의 **더미 추가** 버튼으로 전체 기능 테스트 가능. 서버는 내 PC(127.0.0.1)에서만 접속됨.
+
+**화면 고치면서 개발할 때** (자동 새로고침): 터미널 2개
+```bash
+uvicorn api:app --reload      # API (8000)
+cd frontend && npm run dev    # 화면 → http://localhost:5173
+```
+
+## 화면
+- **매매일지 · 복기:** OKX 불러오기 / 더미 / CSV, 매매 목록(클릭 → 오른쪽 복기 패널), 태그·원칙 O/X·손절가(R 미리보기)·메모 저장
+- **빅이벤트:** 돌발 뉴스 리스너 피드, 이벤트 등록/삭제, 이벤트 날 손익, 일별 손익 차트
+- **통계 · AI:** 핵심 지표 10개, 누적 손익, 그룹별 성과(이벤트/원칙/롱숏/보유시간/태그/종목), AI 해석 + 기록
+- 상단: 기간(7/30/90일/전체)·시장(선물/현물) 필터, 손익 색상 전환(수익 초록 ↔ 수익 빨강), 다크 모드는 OS 설정 따라감
 
 ## 빅이벤트 리스너 (돌발 뉴스)
 
@@ -56,7 +78,8 @@ python listener.py --once   # RSS만 한 번 확인
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+pytest                         # 백엔드
+cd frontend && npm test        # 프론트 (숫자 포맷, R 계산)
 ```
 OKX·AI는 가짜 응답으로 테스트해서 키가 없어도 돌아감. 실제 `trading.db`는 안 건드림(임시 DB 사용).
 
@@ -66,7 +89,7 @@ OKX·AI는 가짜 응답으로 테스트해서 키가 없어도 돌아감. 실�
 - `tests/test_ai.py`: AI 제공자 선택, Gemini/OpenAI 호출 (mock)
 - `tests/test_listener_ws.py`: 웹소켓 메시지 파싱(Tree/BWE 형식), 트럼프 본인 판별, 큐 처리, 로그인/재접속
 - `tests/test_listener.py`: 키워드 점수(오탐 방지 포함), RSS 파싱, 중복 제거, 자동 등록, 알림, AI 재분류
-- `tests/test_app.py`: 화면 동작 (복기 저장, 손절가 검증, 필터, 이벤트, AI 버튼, 뉴스 확인 버튼)
+- `tests/test_api.py`: API 전체 (필터, 불러오기 오류 처리, 복기·손절가 검증, 이벤트, 뉴스 확인, 통계, AI)
 
 ## 참고
 - **OKX API 키는 읽기(Read) 권한만.** 앱이 조회 전에 키 권한을 확인해서 거래(trade)·출금(withdraw) 권한이 있으면 조회를 거부함. 코드에서 호출하는 OKX API는 계정 설정·포지션 히스토리·체결 히스토리 조회 3개뿐.
