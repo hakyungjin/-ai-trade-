@@ -1,7 +1,26 @@
+# env / secrets
 .env
+
+# python
 .venv/
 venv/
 __pycache__/
 *.pyc
-trading.db
 .pytest_cache/
+.ruff_cache/
+
+# data (로컬 DB)
+data/*
+!data/.gitkeep
+trading.db
+
+# frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# os / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
