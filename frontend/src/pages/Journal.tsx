@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, FlaskConical, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { fmtHolding, fmtPct, fmtPnl, fmtPrice, fmtR, pnlClass } from "../format";
+import { baseSymbol, fmtHolding, fmtPct, fmtPnl, fmtPrice, fmtR, pnlClass, QUOTE } from "../format";
 import { useAction, useAsync } from "../hooks";
 import type { Market, Period, Trade } from "../types";
 import { ReviewPanel, SideBadge } from "../components/ReviewPanel";
-import { Button, Card, Empty, ErrorBox, Kpi, Segmented, Tag, useToast } from "../components/ui";
+import { Button, Card, Empty, ErrorBox, Kpi, Segmented, Tag, Unit, useToast } from "../components/ui";
 
 export function JournalPage({ period, markets }: { period: Period; markets: Market[] }) {
   const toast = useToast();
@@ -51,7 +51,8 @@ export function JournalPage({ period, markets }: { period: Period; markets: Mark
           <Button variant="primary" loading={busy === "import"}
             onClick={() => act("import", async () => {
               const r = await api.importOkx(importMarkets);
-              return `🔒 읽기 전용 키 확인 · 조회 ${r.fetched}건 / 신규 ${r.inserted}건`;
+              const skip = r.skipped_non_usdt.length ? ` · USDT 외 ${r.skipped_non_usdt.length}종 제외(${r.skipped_non_usdt.slice(0, 3).join(", ")})` : "";
+              return `🔒 읽기 전용 키 확인 · 조회 ${r.fetched}건 / 신규 ${r.inserted}건${skip}`;
             })}>
             <RefreshCw className="size-4" /> OKX 거래내역 불러오기
           </Button>
@@ -77,12 +78,12 @@ export function JournalPage({ period, markets }: { period: Period; markets: Mark
         <Kpi label="매매" value={`${data?.summary.count ?? 0}건`} />
         <Kpi label="복기 안 한 매매" value={`${data?.summary.unreviewed ?? 0}건`}
           valueClass={data?.summary.unreviewed ? "text-warn" : ""} />
-        <Kpi label="기간 손익" value={fmtPnl(data?.summary.total_pnl ?? 0)} valueClass={pnlClass(data?.summary.total_pnl)} />
+        <Kpi label="기간 손익" value={fmtPnl(data?.summary.total_pnl ?? 0)} unit={QUOTE} valueClass={pnlClass(data?.summary.total_pnl)} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <Card
-          title="매매 목록"
+          title={<>매매 목록 <span className="ml-1 text-xs font-normal text-muted">가격·손익 단위 {QUOTE}</span></>}
           actions={<Segmented size="sm" value={onlyTodo} onChange={setOnlyTodo}
             options={[{ value: "all", label: "전체" }, { value: "todo", label: "복기 안 함" }]} />}
         >
@@ -114,7 +115,8 @@ function TradeTable({ trades, selectedId, onSelect }: {
         <thead className="sticky top-0 z-10 bg-surface">
           <tr className="border-b border-line text-left text-xs text-muted">
             {["날짜", "종목", "방향", "진입가", "청산가", "손익", "수익률", "ROE", "보유", "R", "태그", "원칙", "메모"].map((h, i) => (
-              <th key={h} className={`whitespace-nowrap px-2 py-2 font-medium first:pl-4 sm:first:pl-5 ${i >= 3 && i <= 9 ? "text-right" : ""}`}>{h}</th>
+              <th key={h} className={`whitespace-nowrap px-2 py-2 font-medium first:pl-4 sm:first:pl-5 ${i >= 3 && i <= 9 ? "text-right" : ""}`}>
+                {h}{i >= 3 && i <= 5 && <Unit />}</th>
             ))}
           </tr>
         </thead>
@@ -126,7 +128,7 @@ function TradeTable({ trades, selectedId, onSelect }: {
               <td className="whitespace-nowrap px-2 py-2 pl-4 text-muted sm:pl-5">
                 {t.traded_at.slice(5)}{!t.reviewed_at && <span className="ml-1.5 inline-block size-1.5 rounded-full bg-warn align-middle" title="복기 안 함" />}
               </td>
-              <td className="whitespace-nowrap px-2 py-2 font-medium">{t.symbol.replace("-SWAP", "")}
+              <td className="whitespace-nowrap px-2 py-2 font-medium" title={t.symbol}>{baseSymbol(t.symbol)}
                 <span className="ml-1 text-xs text-muted">{t.market === "swap" ? "선물" : "현물"}</span></td>
               <td className="px-2 py-2"><SideBadge side={t.side} /></td>
               <td className="px-2 py-2 text-right">{fmtPrice(t.entry_price)}</td>

@@ -41,15 +41,23 @@ export function Button({ variant = "secondary", loading, children, className = "
   );
 }
 
-export function Kpi({ label, value, valueClass = "", hint }: {
-  label: string; value: ReactNode; valueClass?: string; hint?: string;
+export function Kpi({ label, value, valueClass = "", hint, unit }: {
+  label: string; value: ReactNode; valueClass?: string; hint?: string; unit?: string;
 }) {
   return (
     <div className="rounded-xl border border-line bg-surface px-4 py-3" title={hint}>
       <div className="text-xs text-muted">{label}</div>
-      <div className={`mt-1 text-xl font-semibold tracking-tight sm:text-2xl ${valueClass}`}>{value}</div>
+      <div className="mt-1 flex items-baseline gap-1">
+        <span className={`text-xl font-semibold tracking-tight sm:text-2xl ${valueClass}`}>{value}</span>
+        {unit && <span className="text-xs font-medium text-muted">{unit}</span>}
+      </div>
     </div>
   );
+}
+
+/** 표 헤더 등에 붙이는 작은 단위 표시 */
+export function Unit({ children = "USDT" }: { children?: ReactNode }) {
+  return <span className="ml-0.5 text-[10px] font-normal opacity-70">{children}</span>;
 }
 
 export function Segmented<T extends string>({ value, options, onChange, size = "md" }: {

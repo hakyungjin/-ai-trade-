@@ -91,12 +91,12 @@ class ImportIn(BaseModel):
 @app.post("/api/trades/import")
 def import_trades(body: ImportIn):
     try:
-        rows = exchange.fetch_okx_trades("spot" in body.markets, "swap" in body.markets)
+        rows, skipped = exchange.fetch_okx_trades("spot" in body.markets, "swap" in body.markets)
     except (ValueError, PermissionError) as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001  네트워크/거래소 오류
         raise HTTPException(502, f"OKX 조회 실패: {e}") from e
-    return {"fetched": len(rows), "inserted": db.insert_trades(rows)}
+    return {"fetched": len(rows), "inserted": db.insert_trades(rows), "skipped_non_usdt": skipped}
 
 
 @app.post("/api/trades/dummy")

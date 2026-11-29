@@ -71,9 +71,9 @@ def test_swap_parsing():
 
 
 def test_pagination_uses_after_cursor():
-    page1 = [{"posId": str(i), "uTime": str(10_000 - i), "instId": "X", "direction": "long",
+    page1 = [{"posId": str(i), "uTime": str(10_000 - i), "instId": "BTC-USDT-SWAP", "direction": "long",
               "openAvgPx": "1", "closeAvgPx": "1"} for i in range(100)]
-    page2 = [{"posId": "last", "uTime": "1", "instId": "X", "direction": "long", "openAvgPx": "1", "closeAvgPx": "1"}]
+    page2 = [{"posId": "last", "uTime": "1", "instId": "BTC-USDT-SWAP", "direction": "long", "openAvgPx": "1", "closeAvgPx": "1"}]
     fake = FakeOKX(positions=[page1, page2])
     assert len(exchange.fetch_swap_trades(fake)) == 101
     assert "after" not in fake.calls[0][1]
@@ -147,3 +147,47 @@ def test_dummy_trades_are_consistent():
         assert (r["reviewed_at"] is None) == (r["tags"] == "")
         if r["market"] == "spot":
             assert r["side"] == "long" and r["leverage"] == 1
+
+
+# ---------- USDT 통일 ----------
+@pytest.mark.parametrize("inst, ok", [
+    ("BTC-USDT", True), ("BTC-USDT-SWAP", True), ("BTC-USD-SWAP", False), ("ETH-BTC", False),
+    ("BTC-USDC", False), ("BTC-USDC-SWAP", False), ("BTC", False),
+])
+def test_is_usdt(inst, ok):
+    assert exchange.is_usdt(inst) is ok
+
+
+def test_swap_skips_coin_margined():
+    pos = lambda inst: {"posId": inst, "uTime": "1", "instId": inst, "direction": "long",  # noqa: E731
+                        "openAvgPx": "1", "closeAvgPx": "2", "realizedPnl": "0.01"}
+    skipped = set()
+    trades = exchange.fetch_swap_trades(FakeOKX(positions=[[pos("BTC-USDT-SWAP"), pos("BTC-USD-SWAP")]]), skipped)
+    assert [t["symbol"] for t in trades] == ["BTC-USDT-SWAP"]
+    assert skipped == {"BTC-USD-SWAP"}
+
+
+def test_spot_skips_non_usdt_pairs_before_cost_basis():
+    fills = [
+        fill("a", "ETH-BTC", "buy", 0.05, 1, 1, fee_ccy="ETH"),
+        fill("b", "ETH-BTC", "sell", 0.06, 1, 2, fee_ccy="BTC"),
+        fill("c", "ETH-USDT", "buy", 100, 1, 3),
+        fill("d", "ETH-USDT", "sell", 110, 1, 4),
+    ]
+    skipped = set()
+    [t] = exchange.fetch_spot_trades(FakeOKX(fills=[fills]), skipped)
+    assert t["symbol"] == "ETH-USDT" and t["pnl"] == pytest.approx(10)
+    assert skipped == {"ETH-BTC"}
+
+
+def test_fetch_okx_trades_returns_skipped(monkeypatch):
+    fake = FakeOKX(positions=[[{"posId": "1", "uTime": "1", "instId": "BTC-USD-SWAP", "direction": "long",
+                                "openAvgPx": "1", "closeAvgPx": "2"}]],
+                   fills=[[fill("a", "BTC-USDC", "buy", 1, 1, 1)]])
+    monkeypatch.setattr(exchange, "make_okx", lambda: fake)
+    trades, skipped = exchange.fetch_okx_trades()
+    assert trades == [] and skipped == ["BTC-USD-SWAP", "BTC-USDC"]
+
+
+def test_dummy_trades_are_usdt_only():
+    assert all(exchange.is_usdt(t["symbol"]) for t in exchange.make_dummy_trades(30))

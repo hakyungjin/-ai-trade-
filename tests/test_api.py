@@ -70,8 +70,10 @@ def test_import_with_trade_permission_blocked(client, monkeypatch):
 
 
 def test_import_success(client, monkeypatch):
-    monkeypatch.setattr(api.exchange, "fetch_okx_trades", lambda spot, swap: [make_trade(trade_key="x")])
-    assert client.post("/api/trades/import", json={"markets": ["swap", "spot"]}).json() == {"fetched": 1, "inserted": 1}
+    monkeypatch.setattr(api.exchange, "fetch_okx_trades",
+                        lambda spot, swap: ([make_trade(trade_key="x")], ["BTC-USD-SWAP"]))
+    assert client.post("/api/trades/import", json={"markets": ["swap", "spot"]}).json() == {
+        "fetched": 1, "inserted": 1, "skipped_non_usdt": ["BTC-USD-SWAP"]}
 
 
 def test_review_save_and_r(client):

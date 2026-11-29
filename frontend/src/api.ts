@@ -30,7 +30,7 @@ export const api = {
     req<TradesResponse>(`/api/trades?${filterQuery(period, markets)}`),
   csvUrl: (period: Period, markets: Market[]) => `/api/trades.csv?${filterQuery(period, markets)}`,
   importOkx: (markets: Market[]) =>
-    req<{ fetched: number; inserted: number }>("/api/trades/import", { method: "POST", ...json({ markets }) }),
+    req<{ fetched: number; inserted: number; skipped_non_usdt: string[] }>("/api/trades/import", { method: "POST", ...json({ markets }) }),
   addDummy: () => req<{ inserted: number }>("/api/trades/dummy?n=30", { method: "POST" }),
   deleteDummy: () => req<{ deleted: number }>("/api/trades/dummy", { method: "DELETE" }),
   saveReview: (id: number, body: { tags: string[]; rule_followed: string; memo: string; stop_price: number | null }) =>

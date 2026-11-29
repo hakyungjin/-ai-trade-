@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcR, fmtHolding, fmtPct, fmtPnl, fmtPrice, fmtR, pnlClass } from "./format";
+import { baseSymbol, calcR, fmtHolding, fmtPct, fmtPnl, fmtPrice, fmtR, fmtUsdt, pnlClass } from "./format";
 
 describe("format", () => {
   it("price uses magnitude-based decimals", () => {
@@ -15,6 +15,12 @@ describe("format", () => {
     expect(fmtPct(-0.8)).toBe("−0.80%");
     expect(fmtR(2)).toBe("+2.00R");
     expect(fmtPnl(Number.NaN)).toBe("–");
+  });
+  it("USDT unit and base symbol", () => {
+    expect(fmtUsdt(-121.86)).toBe("−121.86 USDT");
+    expect(fmtUsdt(null)).toBe("–");
+    expect(baseSymbol("BTC-USDT-SWAP")).toBe("BTC");
+    expect(baseSymbol("ETH-USDT")).toBe("ETH");
   });
   it("holding time", () => {
     expect(fmtHolding(42.4)).toBe("42분");

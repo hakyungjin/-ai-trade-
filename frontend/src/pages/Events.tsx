@@ -1,11 +1,11 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { BellRing, CalendarPlus, ExternalLink, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { fmtPnl, pnlClass } from "../format";
+import { fmtPnl, pnlClass, QUOTE } from "../format";
 import { useAction, useAsync } from "../hooks";
 import type { Importance } from "../types";
 import { DailyPnlChart } from "../components/charts";
-import { Button, Card, Chip, Empty, ImportanceBadge, Segmented, Tag, useToast } from "../components/ui";
+import { Button, Card, Chip, Empty, ImportanceBadge, Segmented, Tag, Unit, useToast } from "../components/ui";
 
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
@@ -108,7 +108,7 @@ export function EventsPage() {
                     <th className="px-2 py-2 font-medium">이벤트</th>
                     <th className="px-2 py-2 font-medium">중요도</th>
                     <th className="px-2 py-2 text-right font-medium">매매</th>
-                    <th className="px-2 py-2 text-right font-medium">그날 손익</th>
+                    <th className="whitespace-nowrap px-2 py-2 text-right font-medium">그날 손익<Unit /></th>
                     <th className="w-8" />
                   </tr>
                 </thead>
@@ -144,7 +144,7 @@ export function EventsPage() {
         </Card>
       </div>
 
-      <Card title="일별 손익">
+      <Card title={`일별 손익 (${QUOTE})`}>
         {daily.data?.length ? <DailyPnlChart data={daily.data} eventNames={eventNames} /> : <Empty>매매 내역이 없습니다.</Empty>}
       </Card>
     </div>

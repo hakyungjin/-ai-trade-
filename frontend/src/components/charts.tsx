@@ -1,7 +1,7 @@
 import {
   Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { fmtPnl, pnlClass } from "../format";
+import { fmtPnl, fmtUsdt, pnlClass } from "../format";
 import type { DailyPnl } from "../types";
 
 const AXIS = { stroke: "var(--axis)", tick: { fill: "var(--muted)", fontSize: 11 }, tickLine: false } as const;
@@ -39,8 +39,8 @@ export function CumulativeChart({ data }: { data: { t: string; pnl: number; cum:
               return (
                 <TooltipBox>
                   <div className="text-muted">{p.t}</div>
-                  <div>누적 <b className={pnlClass(p.cum)}>{fmtPnl(p.cum)}</b></div>
-                  <div className="text-muted">이번 매매 <span className={pnlClass(p.pnl)}>{fmtPnl(p.pnl)}</span></div>
+                  <div>누적 <b className={pnlClass(p.cum)}>{fmtUsdt(p.cum)}</b></div>
+                  <div className="text-muted">이번 매매 <span className={pnlClass(p.pnl)}>{fmtUsdt(p.pnl)}</span></div>
                 </TooltipBox>
               );
             }}
@@ -110,7 +110,7 @@ export function DailyPnlChart({ data, eventNames }: { data: DailyPnl[]; eventNam
                 return (
                   <TooltipBox>
                     <div className="text-muted">{p.date} · 매매 {p.count}건</div>
-                    <div>손익 <b className={pnlClass(p.pnl)}>{fmtPnl(p.pnl)}</b></div>
+                    <div>손익 <b className={pnlClass(p.pnl)}>{fmtUsdt(p.pnl)}</b></div>
                     {(eventNames[p.date] ?? []).map((n) => <div key={n} className="mt-0.5">📌 {n}</div>)}
                   </TooltipBox>
                 );

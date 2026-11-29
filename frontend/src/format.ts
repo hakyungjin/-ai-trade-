@@ -14,7 +14,13 @@ export function fmtSigned(v: number | null | undefined, digits = 2, suffix = "")
   return `${v > 0 ? "+" : v < 0 ? "−" : ""}${s}${suffix}`;
 }
 
+export const QUOTE = "USDT"; // 모든 가격·손익 단위 (백엔드도 USDT 페어만 가져옴)
+
 export const fmtPnl = (v: number | null | undefined) => fmtSigned(v, 2);
+/** 손익 + 단위 (툴팁·토스트 등 문장 안에서) */
+export const fmtUsdt = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? `${fmtPnl(v)} ${QUOTE}` : "–");
+/** BTC-USDT-SWAP → BTC */
+export const baseSymbol = (sym: string) => sym.split("-")[0];
 export const fmtPct = (v: number | null | undefined) => fmtSigned(v, 2, "%");
 export const fmtR = (v: number | null | undefined) => fmtSigned(v, 2, "R");
 

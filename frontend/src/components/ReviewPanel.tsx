@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "../api";
-import { calcR, fmtHolding, fmtPct, fmtPnl, fmtPrice, fmtR, pnlClass } from "../format";
+import { baseSymbol, calcR, fmtHolding, fmtPct, fmtPnl, fmtPrice, fmtR, pnlClass, QUOTE } from "../format";
 import type { Trade } from "../types";
-import { Button, Chip, ErrorBox, Segmented, useToast } from "./ui";
+import { Button, Chip, ErrorBox, Segmented, Unit, useToast } from "./ui";
 
 export const PRESET_TAGS = ["#돌파", "#지지저항", "#추세추종", "#역추세", "#뉴스매매", "#뇌동매매"];
 
@@ -61,7 +61,8 @@ export function ReviewPanel({ trade, onSaved, onClose }: { trade: Trade; onSaved
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="flex items-center gap-2">
-            <span className="font-semibold">{trade.symbol}</span>
+            <span className="font-semibold">{baseSymbol(trade.symbol)}</span>
+            <span className="text-xs text-muted">{QUOTE} {trade.market === "swap" ? "선물" : "현물"}</span>
             <SideBadge side={trade.side} />
             {trade.leverage && trade.leverage > 1 ? <span className="text-xs text-muted">{trade.leverage}x</span> : null}
           </div>
@@ -73,12 +74,12 @@ export function ReviewPanel({ trade, onSaved, onClose }: { trade: Trade; onSaved
       </div>
 
       <dl className="num grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg bg-surface-2 p-3 text-sm">
-        <Item k="진입가" v={fmtPrice(trade.entry_price)} />
-        <Item k="청산가" v={fmtPrice(trade.exit_price)} />
-        <Item k="손익" v={<span className={pnlClass(trade.pnl)}>{fmtPnl(trade.pnl)}</span>} />
+        <Item k="진입가" v={<>{fmtPrice(trade.entry_price)}<Unit /></>} />
+        <Item k="청산가" v={<>{fmtPrice(trade.exit_price)}<Unit /></>} />
+        <Item k="손익" v={<span className={pnlClass(trade.pnl)}>{fmtPnl(trade.pnl)}<Unit /></span>} />
         <Item k="수익률 / ROE" v={<span className={pnlClass(trade.pnl_pct)}>{fmtPct(trade.pnl_pct)}{trade.roe_pct != null && trade.leverage && trade.leverage > 1 ? ` / ${fmtPct(trade.roe_pct)}` : ""}</span>} />
         <Item k="보유" v={fmtHolding(trade.holding_min)} />
-        <Item k="수량" v={trade.qty ?? "–"} />
+        <Item k={trade.market === "swap" ? "수량 (계약)" : `수량 (${baseSymbol(trade.symbol)})`} v={trade.qty ?? "–"} />
       </dl>
 
       <Field label="진입 근거 태그">
@@ -98,7 +99,7 @@ export function ReviewPanel({ trade, onSaved, onClose }: { trade: Trade; onSaved
           options={[{ value: "O", label: "O 지킴" }, { value: "X", label: "X 어김" }, { value: "", label: "미입력" }]} />
       </Field>
 
-      <Field label="계획했던 손절가">
+      <Field label={`계획했던 손절가 (${QUOTE})`}>
         <div className="flex items-center gap-3">
           <input type="number" step="any" inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)}
             placeholder={trade.side === "long" ? `진입가 ${fmtPrice(trade.entry_price)}보다 아래` : `진입가 ${fmtPrice(trade.entry_price)}보다 위`}

@@ -2,7 +2,7 @@ import { useState } from "react";
 import Markdown from "react-markdown";
 import { Sparkles } from "lucide-react";
 import { api } from "../api";
-import { fmtHolding, fmtNum, fmtPnl, fmtR, pnlClass } from "../format";
+import { baseSymbol, fmtHolding, fmtNum, fmtPnl, fmtR, pnlClass, QUOTE } from "../format";
 import { useAction, useAsync } from "../hooks";
 import type { Market, Period } from "../types";
 import { CumulativeChart } from "../components/charts";
@@ -41,8 +41,8 @@ export function StatsPage({ period, markets }: { period: Period; markets: Market
         <Kpi label="총 매매" value={`${o.trades}건`} />
         <Kpi label="승률" value={`${fmtNum(o.win_rate, 1)}%`} />
         <Kpi label="평균 손익비" value={fmtNum(o.payoff_ratio)} hint="평균 이익 ÷ 평균 손실" />
-        <Kpi label="총 손익" value={fmtPnl(o.total_pnl)} valueClass={pnlClass(o.total_pnl)} />
-        <Kpi label="최대 낙폭" value={fmtPnl(o.max_drawdown)} valueClass={pnlClass(o.max_drawdown)} />
+        <Kpi label="총 손익" value={fmtPnl(o.total_pnl)} unit={QUOTE} valueClass={pnlClass(o.total_pnl)} />
+        <Kpi label="최대 낙폭" value={fmtPnl(o.max_drawdown)} unit={QUOTE} valueClass={pnlClass(o.max_drawdown)} />
         <Kpi label="최대 연속 손실" value={`${o.max_consecutive_losses ?? 0}회`} />
         <Kpi label="평균 R" value={fmtR(o.avg_r)} valueClass={pnlClass(o.avg_r)} hint={`손절가 입력한 ${o.r_trades}건 기준`} />
         <Kpi label="누적 R" value={fmtR(o.total_r)} valueClass={pnlClass(o.total_r)} />
@@ -51,7 +51,7 @@ export function StatsPage({ period, markets }: { period: Period; markets: Market
         <Kpi label="보유시간 중앙값" value={fmtHolding(o.avg_holding_min)} />
       </div>
 
-      <Card title="누적 손익">
+      <Card title={`누적 손익 (${QUOTE})`}>
         <CumulativeChart data={cumulative} />
       </Card>
 
@@ -71,7 +71,8 @@ export function StatsPage({ period, markets }: { period: Period; markets: Market
         <Card title="롱 vs 숏"><StatTable rows={(stats.by_side ?? []).map((r) => ({ ...r, key: r.key === "long" ? "롱" : "숏" }))} keyLabel="방향" /></Card>
         <Card title="보유시간별"><StatTable rows={stats.by_holding_time ?? []} keyLabel="보유" /></Card>
         <Card title="태그별"><StatTable rows={stats.by_tag ?? []} keyLabel="태그" /></Card>
-        <Card title="종목별"><StatTable rows={stats.by_symbol ?? []} keyLabel="종목" /></Card>
+        <Card title="종목별"><StatTable keyLabel="종목" rows={(stats.by_symbol ?? []).map((r) => ({
+          ...r, key: `${baseSymbol(r.key)} ${r.key.endsWith("-SWAP") ? "선물" : "현물"}` }))} /></Card>
       </div>
 
       <Card

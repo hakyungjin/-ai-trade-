@@ -1,5 +1,6 @@
 import type { GroupRow, Summary } from "../types";
 import { fmtHolding, fmtNum, fmtPnl, fmtR, pnlClass } from "../format";
+import { Unit } from "./ui";
 
 type Row = { key: string } & Summary;
 
@@ -15,9 +16,9 @@ export function StatTable({ rows, keyLabel = "구분" }: { rows: Row[] | GroupRo
             <th className="whitespace-nowrap px-2 py-2 text-right font-medium">매매</th>
             <th className="whitespace-nowrap px-2 py-2 text-right font-medium">승률</th>
             <th className="whitespace-nowrap px-2 py-2 text-right font-medium">손익비</th>
-            <th className="whitespace-nowrap px-2 py-2 text-right font-medium">평균이익</th>
-            <th className="whitespace-nowrap px-2 py-2 text-right font-medium">평균손실</th>
-            <th className="whitespace-nowrap px-2 py-2 text-right font-medium">총손익</th>
+            <th className="whitespace-nowrap px-2 py-2 text-right font-medium">평균이익<Unit /></th>
+            <th className="whitespace-nowrap px-2 py-2 text-right font-medium">평균손실<Unit /></th>
+            <th className="whitespace-nowrap px-2 py-2 text-right font-medium">총손익<Unit /></th>
             <th className="whitespace-nowrap px-2 py-2 text-right font-medium">평균R</th>
             <th className="whitespace-nowrap px-2 py-2 text-right font-medium">보유(중앙)</th>
           </tr>
