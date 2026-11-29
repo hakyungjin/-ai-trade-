@@ -11,6 +11,7 @@ import streamlit as st
 import db
 from ai_analyzer import calc_r, compute_stats, event_dates, run_ai_analysis
 from exchange import fetch_okx_trades, make_dummy_trades, make_sample_events
+from listener import poll_once
 
 st.set_page_config(page_title="OKX 매매일지", page_icon="📒", layout="wide")
 db.init_db()
@@ -171,11 +172,47 @@ with tab1:
 with tab2:
     events = db.load_events()
     today = date.today().isoformat()
-    upcoming = events[(events["event_date"] >= today) &
+    upcoming = events[(events["source"].fillna("manual") != "auto") & (events["event_date"] >= today) &
                       (events["event_date"] <= (date.today() + timedelta(days=7)).isoformat())]
     if not upcoming.empty:
         st.warning("⏰ 7일 내 이벤트: " + " / ".join(
             f"{r.event_date} {r.name}({r.importance})" for r in upcoming.itertuples()))
+
+    # ---------- 빅이벤트 리스너 (돌발 뉴스) ----------
+    st.subheader("🚨 빅이벤트 리스너 (돌발 뉴스)")
+    lc1, lc2 = st.columns([1, 3])
+    with lc1:
+        if st.button("지금 뉴스 확인", type="primary", width="stretch"):
+            with st.spinner("RSS 조회 중..."):
+                logs: list[str] = []
+                new = poll_once(log=logs.append)
+            high = sum(i["importance"] == "상" for i in new)
+            st.success(f"새 헤드라인 {len(new)}건 (상 {high}건)")
+            for line in logs:
+                if "실패" in line:
+                    st.caption(f"⚠️ {line}")
+    with lc2:
+        levels = st.multiselect("중요도", ["상", "중", "하"], default=["상", "중"], key="news_levels")
+    st.caption("이 버튼은 RSS만 확인. 실시간(Tree of Alpha·BWEnews 웹소켓) 감시는 터미널에서 `python listener.py` 실행. "
+               "'상' + 최근 3시간 내 기사는 캘린더에 [자동] 이벤트로 등록되고, 텔레그램 설정 시 알림이 갑니다.")
+    news = db.load_news(limit=100, importance=levels)
+    if news.empty:
+        st.info("감지된 뉴스가 없습니다. [지금 뉴스 확인]을 눌러보세요.")
+    else:
+        news = news.fillna({"impact": "", "keywords": "", "url": ""})
+        news_view = news.assign(
+            헤드라인=news["summary"].fillna("").where(news["summary"].fillna("") == "", "💬 " + news["summary"] + " | ")
+            + news["title"]
+        )
+        st.dataframe(
+            news_view.rename(columns={"published_at": "시각", "importance": "중요도", "impact": "AI판단",
+                                      "source": "출처", "keywords": "키워드", "url": "링크"})[
+                ["시각", "중요도", "AI판단", "헤드라인", "출처", "키워드", "링크"]
+            ],
+            column_config={"링크": st.column_config.LinkColumn("링크", display_text="열기")},
+            width="stretch", hide_index=True, height=300,
+        )
+    st.divider()
 
     left, right = st.columns([1, 2])
     with left:
@@ -210,11 +247,13 @@ with tab2:
             st.info("등록된 이벤트가 없습니다.")
         else:
             merged = events.merge(daily, on="event_date", how="left").fillna({"매매수": 0, "당일손익": 0.0})
+            merged["구분"] = merged["source"].map({"auto": "자동"}).fillna("수동")
+            merged["시각"] = merged["event_time"].fillna("")
             merged["매매수"] = merged["매매수"].astype(int)
             merged["당일손익"] = merged["당일손익"].round(2)
             st.dataframe(
                 merged.rename(columns={"event_date": "날짜", "name": "이벤트", "importance": "중요도", "memo": "메모"})[
-                    ["날짜", "이벤트", "중요도", "매매수", "당일손익", "메모"]
+                    ["날짜", "시각", "이벤트", "중요도", "구분", "매매수", "당일손익", "메모"]
                 ].style.map(color_pnl, subset=["당일손익"]),
                 width="stretch", hide_index=True,
             )

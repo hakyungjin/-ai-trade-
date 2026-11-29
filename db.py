@@ -1,4 +1,4 @@
-"""SQLite 저장소: trades(매매 + 복기), events(빅이벤트)."""
+"""SQLite 저장소: trades(매매 + 복기), events(빅이벤트), news(리스너가 감지한 헤드라인), analyses(AI 기록)."""
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -11,7 +11,7 @@ DB_PATH = Path(__file__).with_name("trading.db")
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)  # 리스너와 앱이 동시에 써도 대기
     try:
         yield conn
         conn.commit()
@@ -52,7 +52,25 @@ def init_db():
                 event_date  TEXT NOT NULL,               -- 'YYYY-MM-DD'
                 name        TEXT NOT NULL,
                 importance  TEXT NOT NULL,               -- 상 / 중 / 하
-                memo        TEXT DEFAULT ''
+                memo        TEXT DEFAULT '',
+                event_time  TEXT,                        -- 'HH:MM' (KST, 자동 감지 시)
+                source      TEXT DEFAULT 'manual',       -- manual / auto
+                url         TEXT
+            );
+            CREATE TABLE IF NOT EXISTS news (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid          TEXT UNIQUE NOT NULL,       -- 중복 방지 (링크 또는 제목 해시)
+                source       TEXT NOT NULL,
+                title        TEXT NOT NULL,
+                url          TEXT,
+                published_at TEXT,                       -- 'YYYY-MM-DD HH:MM' (KST)
+                fetched_at   TEXT NOT NULL,
+                score        INTEGER,
+                importance   TEXT,                       -- 상 / 중 / 하
+                keywords     TEXT,
+                summary      TEXT,                       -- AI 한 줄 요약 (옵션)
+                impact       TEXT,                       -- AI: 호재 / 악재 / 중립 (옵션)
+                notified     INTEGER DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS analyses (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,12 +91,16 @@ NEW_TRADE_COLS = {
 }
 
 
+NEW_EVENT_COLS = {"event_time": "TEXT", "source": "TEXT DEFAULT 'manual'", "url": "TEXT"}
+
+
 def _migrate(conn):
     """예전 버전 trading.db에 새 컬럼 추가."""
-    have = {r[1] for r in conn.execute("PRAGMA table_info(trades)")}
-    for col, typ in NEW_TRADE_COLS.items():
-        if col not in have:
-            conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {typ}")
+    for table, new_cols in (("trades", NEW_TRADE_COLS), ("events", NEW_EVENT_COLS)):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, typ in new_cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 # ---------- trades ----------
@@ -126,11 +148,12 @@ def delete_dummy_trades() -> int:
 
 
 # ---------- events ----------
-def add_event(event_date: str, name: str, importance: str, memo: str):
+def add_event(event_date: str, name: str, importance: str, memo: str,
+              event_time: str | None = None, source: str = "manual", url: str | None = None):
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO events (event_date, name, importance, memo) VALUES (?,?,?,?)",
-            (event_date, name, importance, memo),
+            "INSERT INTO events (event_date, name, importance, memo, event_time, source, url) VALUES (?,?,?,?,?,?,?)",
+            (event_date, name, importance, memo, event_time, source, url),
         )
 
 
@@ -141,7 +164,7 @@ def delete_event(event_id: int):
 
 def load_events() -> pd.DataFrame:
     with get_conn() as conn:
-        return pd.read_sql("SELECT * FROM events ORDER BY event_date", conn)
+        return pd.read_sql("SELECT * FROM events ORDER BY event_date, event_time", conn)
 
 
 # ---------- AI 분석 기록 ----------
@@ -156,3 +179,38 @@ def save_analysis(period: str, provider: str, stats_json: str, result: str):
 def load_analyses(limit: int = 10) -> pd.DataFrame:
     with get_conn() as conn:
         return pd.read_sql("SELECT * FROM analyses ORDER BY id DESC LIMIT ?", conn, params=(limit,))
+
+
+# ---------- 뉴스 (빅이벤트 리스너) ----------
+NEWS_COLS = ["uid", "source", "title", "url", "published_at", "fetched_at", "score", "importance",
+             "keywords", "summary", "impact"]
+
+
+def news_uids_exist(uids: list[str]) -> set[str]:
+    if not uids:
+        return set()
+    with get_conn() as conn:
+        q = f"SELECT uid FROM news WHERE uid IN ({','.join('?' * len(uids))})"
+        return {r[0] for r in conn.execute(q, uids)}
+
+
+def insert_news(item: dict) -> bool:
+    """새 헤드라인이면 저장하고 True."""
+    sql = f"INSERT OR IGNORE INTO news ({','.join(NEWS_COLS)}) VALUES ({','.join('?' * len(NEWS_COLS))})"
+    with get_conn() as conn:
+        return conn.execute(sql, tuple(item.get(c) for c in NEWS_COLS)).rowcount == 1
+
+
+def mark_news_notified(uid: str):
+    with get_conn() as conn:
+        conn.execute("UPDATE news SET notified=1 WHERE uid=?", (uid,))
+
+
+def load_news(limit: int = 200, importance: list[str] | None = None) -> pd.DataFrame:
+    sql, params = "SELECT * FROM news", []
+    if importance:
+        sql += f" WHERE importance IN ({','.join('?' * len(importance))})"
+        params = list(importance)
+    sql += " ORDER BY published_at DESC, id DESC LIMIT ?"
+    with get_conn() as conn:
+        return pd.read_sql(sql, conn, params=(*params, limit))

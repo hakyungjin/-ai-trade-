@@ -119,3 +119,21 @@ def test_event_add_and_delete():
     assert list(db.load_events()["name"]) == ["FOMC"]
     click(at, "삭제")
     assert db.load_events().empty
+
+
+def test_listener_button_and_news_table(monkeypatch):
+    import listener
+    from datetime import datetime
+    now = datetime.now(listener.KST).strftime("%Y-%m-%d %H:%M")
+    monkeypatch.setattr(listener, "load_sources", lambda: [{"name": "테스트", "url": "x"}])
+    monkeypatch.setattr(listener, "fetch_source", lambda s, timeout=15: [
+        {"uid": "u1", "source": "테스트", "kind": "", "title": "Russia declares war, missile strike",
+         "url": "https://ex.com/1", "published_at": now}])
+    monkeypatch.setattr(listener, "send_telegram", lambda text: False)
+    # app.py는 'from listener import poll_once' → 기본 인자(fetch, notify)는 정의 시점 값이라 함수째 감싸서 교체
+    orig = listener.poll_once
+    monkeypatch.setattr(listener, "poll_once", lambda **kw: orig(fetch=listener.fetch_source,
+                                                                 notify=listener.send_telegram, **kw))
+    at = click(run_app(), "지금 뉴스 확인")
+    assert any("새 헤드라인 1건 (상 1건)" in s.value for s in at.success)
+    assert db.load_events().iloc[0]["source"] == "auto"
