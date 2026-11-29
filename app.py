@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 import db
-from ai_analyzer import compute_stats, event_dates, run_ai_analysis
+from ai_analyzer import calc_r, compute_stats, event_dates, run_ai_analysis
 from exchange import fetch_okx_trades, make_dummy_trades, make_sample_events
 
 st.set_page_config(page_title="OKX 매매일지", page_icon="📒", layout="wide")
@@ -18,18 +18,31 @@ db.init_db()
 PRESET_TAGS = ["#돌파", "#지지저항", "#추세추종", "#역추세", "#뉴스매매", "#뇌동매매"]
 TRADE_COLS = {
     "traded_at": "날짜", "symbol": "종목", "side": "방향", "entry_price": "진입가",
-    "exit_price": "청산가", "pnl": "손익", "pnl_pct": "수익률(%)",
+    "exit_price": "청산가", "pnl": "손익", "pnl_pct": "수익률(%)", "leverage": "레버리지",
+    "roe_pct": "ROE(%)", "holding": "보유", "r_multiple": "R",
     "tags": "태그", "rule_followed": "원칙", "memo": "메모",
 }
 STAT_COLS = {
     "trades": "매매수", "win_rate": "승률(%)", "payoff_ratio": "손익비",
     "avg_win": "평균이익", "avg_loss": "평균손실", "total_pnl": "총손익",
+    "avg_r": "평균R", "r_trades": "R입력수", "avg_holding_min": "보유(중앙값,분)",
 }
 PERIODS = {"전체": None, "최근 7일": 7, "최근 30일": 30, "최근 90일": 90}
 
 
 def color_pnl(v):
     return f"color: {'#d33' if v < 0 else '#1a7f37'}" if isinstance(v, (int, float)) else ""
+
+
+def fmt_holding(m) -> str:
+    if m is None or pd.isna(m):
+        return ""
+    m = int(m)
+    if m < 60:
+        return f"{m}분"
+    if m < 1440:
+        return f"{m // 60}시간 {m % 60}분"
+    return f"{m // 1440}일 {m % 1440 // 60}시간"
 
 
 def stat_table(rows: list[dict] | dict) -> pd.DataFrame:
@@ -73,7 +86,7 @@ with tab1:
             try:
                 with st.spinner("OKX 조회 중..."):
                     rows = fetch_okx_trades("spot" in markets, "swap" in markets)
-                st.success(f"조회 {len(rows)}건 / 신규 저장 {db.insert_trades(rows)}건")
+                st.success(f"🔒 읽기 전용 키 확인 · 조회 {len(rows)}건 / 신규 저장 {db.insert_trades(rows)}건")
             except Exception as e:  # noqa: BLE001
                 st.error(f"OKX 조회 실패: {e}")
     with c3:
@@ -97,8 +110,10 @@ with tab1:
 
         only_todo = st.toggle("복기 안 한 매매만 보기", value=False)
         view = unreviewed if only_todo else trades
+        table = view.assign(holding=view["holding_min"].map(fmt_holding))[list(TRADE_COLS)]
         st.dataframe(
-            view[list(TRADE_COLS)].rename(columns=TRADE_COLS).style.map(color_pnl, subset=["손익", "수익률(%)"]),
+            table.rename(columns=TRADE_COLS).style.map(color_pnl, subset=["손익", "수익률(%)", "ROE(%)", "R"])
+            .format({"레버리지": "{:.0f}x", "ROE(%)": "{:+.2f}", "R": "{:+.2f}"}, na_rep=""),
             width="stretch", hide_index=True, height=320,
         )
         st.download_button(
@@ -116,9 +131,12 @@ with tab1:
             }
             trade_id = st.selectbox("복기할 매매 선택", list(labels), format_func=labels.get)
             t = view[view["id"] == trade_id].iloc[0]
+            lev = t["leverage"] if pd.notna(t["leverage"]) else 1
+            roe = f" · ROE {t['roe_pct']:+.2f}%" if pd.notna(t["roe_pct"]) else ""
             st.caption(
-                f"진입 {t['entry_price']:,} → 청산 {t['exit_price']:,} | 수량 {t['qty']} | "
-                f"손익 {t['pnl']:+,.2f} ({t['pnl_pct']:+.2f}%) | {t['market']}"
+                f"{t['opened_at'] or '?'} 진입 {t['entry_price']:,} → {t['traded_at']} 청산 {t['exit_price']:,} | "
+                f"보유 {fmt_holding(t['holding_min']) or '?'} | 수량 {t['qty']} | {t['market']} {lev:.0f}x | "
+                f"손익 {t['pnl']:+,.2f} ({t['pnl_pct']:+.2f}%{roe})"
             )
 
             with st.form(f"review_{trade_id}"):
@@ -130,13 +148,24 @@ with tab1:
                     "원칙 준수 여부", rule_opts, horizontal=True,
                     index=rule_opts.index(t["rule_followed"]) if t["rule_followed"] in ("O", "X") else 2,
                 )
+                stop = st.number_input(
+                    "계획했던 손절가 (R 계산용, 0 = 미입력)", min_value=0.0, format="%.6f",
+                    value=float(t["stop_price"]) if pd.notna(t["stop_price"]) else 0.0,
+                    help="롱이면 진입가보다 아래, 숏이면 위. 손익 ÷ (진입가~손절가 거리) = R",
+                )
                 memo = st.text_input("한 줄 메모", value=t["memo"] or "")
                 if st.form_submit_button("복기 저장", type="primary"):
-                    extra_tags = [x if x.startswith("#") else f"#{x}" for x in extra.split()]
-                    all_tags = " ".join(dict.fromkeys(tags + extra_tags))
-                    db.save_review(int(trade_id), all_tags, "" if rule == "미입력" else rule, memo.strip())
-                    st.success("복기 저장 완료")
-                    st.rerun()
+                    stop_v = stop or None
+                    r = calc_r(t["entry_price"], t["exit_price"], t["side"], stop_v)
+                    if stop_v and r is None:
+                        st.error(f"손절가가 진입가({t['entry_price']:,}) 기준 {t['side']} 반대편이 아닙니다. 확인해주세요.")
+                    else:
+                        extra_tags = [x if x.startswith("#") else f"#{x}" for x in extra.split()]
+                        all_tags = " ".join(dict.fromkeys(tags + extra_tags))
+                        db.save_review(int(trade_id), all_tags, "" if rule == "미입력" else rule,
+                                       memo.strip(), stop_v, r)
+                        st.success("복기 저장 완료" + (f" · {r:+.2f}R" if r is not None else ""))
+                        st.rerun()
 
 # ======================= 탭 2: 빅이벤트 캘린더 =======================
 with tab2:
@@ -213,13 +242,19 @@ with tab3:
         next_day = st.checkbox("빅이벤트 '다음날'까지 이벤트 구간으로 보기 (미국 지표는 KST 밤~새벽 발표)", value=True)
         stats = compute_stats(trades, events, include_next_day=next_day)
         o = stats["overall"]
-        m = st.columns(6)
+        m = st.columns(5)
         m[0].metric("총 매매", f"{o['trades']}건")
         m[1].metric("승률", f"{o['win_rate']}%")
         m[2].metric("평균 손익비", o["payoff_ratio"] if o["payoff_ratio"] is not None else "-")
         m[3].metric("총 손익", f"{o['total_pnl']:+,.2f}")
         m[4].metric("최대 낙폭", f"{o['max_drawdown']:,.2f}")
-        m[5].metric("최대 연속 손실", f"{o['max_consecutive_losses']}회")
+        m = st.columns(5)
+        m[0].metric("최대 연속 손실", f"{o['max_consecutive_losses']}회")
+        m[1].metric("평균 R", f"{o['avg_r']:+.2f}R" if o["avg_r"] is not None else "-",
+                    help=f"손절가 입력한 {o['r_trades']}건 기준")
+        m[2].metric("누적 R", f"{o['total_r']:+.2f}R" if o["total_r"] is not None else "-")
+        m[3].metric("손절 초과(-1.2R↓)", f"{o['stop_overrun_trades']}건", help="계획 손절보다 20% 넘게 더 잃은 매매")
+        m[4].metric("보유시간 중앙값", fmt_holding(o["avg_holding_min"]) or "-")
 
         st.subheader("누적 손익")
         st.line_chart(trades.sort_values("traded_at").assign(누적손익=lambda d: d["pnl"].cumsum())
@@ -239,6 +274,10 @@ with tab3:
             st.subheader("종목별")
             st.dataframe(stat_table(stats["by_symbol"]), width="stretch")
 
+        st.subheader("보유시간별")
+        if stats["by_holding_time"]:
+            st.dataframe(stat_table(stats["by_holding_time"]), width="stretch")
+
         st.subheader("태그별 승률 / 손익")
         if stats["by_tag"]:
             st.dataframe(stat_table(stats["by_tag"]), width="stretch")
@@ -250,6 +289,8 @@ with tab3:
             trades[trades["memo"].fillna("") != ""]
             .head(20)
             .apply(lambda r: f"{r['traded_at'][:10]} {r['symbol']} {r['side']} {r['pnl']:+.2f} "
+                             + (f"{r['r_multiple']:+.2f}R " if pd.notna(r["r_multiple"]) else "")
+                             + f"보유{fmt_holding(r['holding_min'])} "
                              f"{r['tags']} 원칙{r['rule_followed'] or '-'}: {r['memo']}", axis=1)
             .tolist()
         )

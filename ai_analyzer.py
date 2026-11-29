@@ -10,13 +10,31 @@ load_dotenv()
 
 
 # ---------- 통계 ----------
+HOLDING_BINS = [0, 15, 60, 240, 1440, float("inf")]
+HOLDING_LABELS = ["1) 15분 미만", "2) 15분~1시간", "3) 1~4시간", "4) 4시간~1일", "5) 1일 이상"]
+
+
+def calc_r(entry: float, exit_: float, side: str, stop: float | None) -> float | None:
+    """R 배수 = 실제 가격 이동 / 계획 리스크(진입가~손절가). 손절가가 반대편이면 None."""
+    if not stop or not entry:
+        return None
+    risk = (entry - stop) if side == "long" else (stop - entry)
+    if risk <= 0:
+        return None
+    move = (exit_ - entry) if side == "long" else (entry - exit_)
+    return round(move / risk, 2)
+
+
 def _summary(df: pd.DataFrame) -> dict:
-    """승률, 평균 손익비, 총 손익."""
+    """승률, 평균 손익비, 총 손익, 평균 R, 평균 보유시간."""
     if df.empty:
-        return {"trades": 0, "win_rate": 0.0, "payoff_ratio": None, "avg_win": 0.0, "avg_loss": 0.0, "total_pnl": 0.0}
+        return {"trades": 0, "win_rate": 0.0, "payoff_ratio": None, "avg_win": 0.0, "avg_loss": 0.0,
+                "total_pnl": 0.0, "avg_r": None, "r_trades": 0, "avg_holding_min": None}
     wins, losses = df[df["pnl"] > 0], df[df["pnl"] < 0]
     avg_win = wins["pnl"].mean() if len(wins) else 0.0
     avg_loss = abs(losses["pnl"].mean()) if len(losses) else 0.0
+    r = df["r_multiple"].dropna() if "r_multiple" in df else pd.Series(dtype=float)
+    hold = df["holding_min"].dropna() if "holding_min" in df else pd.Series(dtype=float)
     return {
         "trades": int(len(df)),
         "win_rate": round(len(wins) / len(df) * 100, 1),
@@ -24,11 +42,14 @@ def _summary(df: pd.DataFrame) -> dict:
         "avg_win": round(avg_win, 2),
         "avg_loss": round(-avg_loss, 2),
         "total_pnl": round(df["pnl"].sum(), 2),
+        "avg_r": round(r.mean(), 2) if len(r) else None,  # 손절가 입력한 매매만
+        "r_trades": int(len(r)),
+        "avg_holding_min": round(hold.median(), 1) if len(hold) else None,  # 중앙값
     }
 
 
 def _by(df: pd.DataFrame, col: str) -> list[dict]:
-    rows = [{"key": k, **_summary(g)} for k, g in df.groupby(col)]
+    rows = [{"key": str(k), **_summary(g)} for k, g in df.groupby(col, observed=True)]
     return sorted(rows, key=lambda r: r["total_pnl"])
 
 
@@ -40,7 +61,13 @@ def _risk(df: pd.DataFrame) -> dict:
         streak = streak + 1 if p < 0 else 0
         best = max(best, streak)
     cum = s.cumsum()
-    return {"max_consecutive_losses": best, "max_drawdown": round(float((cum - cum.cummax()).min()), 2)}
+    r = df["r_multiple"].dropna() if "r_multiple" in df else pd.Series(dtype=float)
+    return {
+        "max_consecutive_losses": best,
+        "max_drawdown": round(float((cum - cum.cummax()).min()), 2),
+        "total_r": round(r.sum(), 2) if len(r) else None,
+        "stop_overrun_trades": int((r < -1.2).sum()),  # 계획 손절보다 20% 넘게 더 잃은 매매 = 손절 미준수 의심
+    }
 
 
 def event_dates(events: pd.DataFrame, include_next_day: bool, high_only: bool = False) -> set[str]:
@@ -67,6 +94,9 @@ def compute_stats(trades: pd.DataFrame, events: pd.DataFrame, include_next_day: 
     tagged = df.assign(tag=df["tags"].fillna("").str.split()).explode("tag")
     tagged = tagged[tagged["tag"].notna() & (tagged["tag"] != "")]
 
+    df["holding_bucket"] = pd.cut(df["holding_min"].astype(float), HOLDING_BINS, labels=HOLDING_LABELS, right=False)
+    held = df.dropna(subset=["holding_bucket"])
+
     on_event = df["date"].isin(event_dates(events, include_next_day))
     on_high = df["date"].isin(event_dates(events, include_next_day, high_only=True))
 
@@ -76,6 +106,7 @@ def compute_stats(trades: pd.DataFrame, events: pd.DataFrame, include_next_day: 
         "by_side": _by(df, "side"),
         "by_symbol": _by(df, "symbol"),
         "by_rule": _by(df, "rule_followed"),
+        "by_holding_time": sorted(_by(held, "holding_bucket"), key=lambda r: r["key"]) if not held.empty else [],
         "event_vs_normal": {
             "window": "이벤트 당일+익일" if include_next_day else "이벤트 당일",
             "event_day": _summary(df[on_event]),
@@ -90,6 +121,8 @@ PROMPT = """너는 냉정한 트레이딩 코치다. 아래는 한 트레이더�
 숫자를 근거로만 판단하고, 칭찬/위로 없이 객관적이고 직설적으로 한국어로 답해라. 통계에 없는 내용은 지어내지 마라.
 표본이 5건 미만인 그룹은 근거로 쓰지 말고, 쓰더라도 '표본 부족'이라고 밝혀라.
 손익 단위는 USDT, win_rate는 %, payoff_ratio는 평균이익/평균손실이다.
+avg_r/total_r는 계획 손절 대비 R 배수(손절가 입력한 매매만), stop_overrun_trades는 -1.2R보다 더 잃은 매매 수(손절 미준수 의심),
+avg_holding_min은 보유시간 중앙값(분)이다.
 
 [통계 JSON]
 {stats}

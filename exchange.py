@@ -1,4 +1,7 @@
-"""OKX 연동 (ccxt.okx) + 테스트용 더미 데이터.
+"""OKX 연동 (ccxt.okx, 읽기 전용) + 테스트용 더미 데이터.
+
+- 조회 API 2개(포지션 히스토리, 체결 히스토리)만 호출. 주문/출금 API는 코드에 없음.
+- 키에 거래(trade)·출금(withdraw) 권한이 있으면 조회 자체를 거부.
 
 - 선물(swap): OKX 포지션 히스토리 = 진입가/청산가/실현손익이 이미 짝지어진 '청산된 포지션' 단위
 - 현물(spot): 체결 내역을 주문 단위로 합친 뒤, 매도 시점에 평균단가 대비 손익을 계산 (매수/매도 수수료 반영)
@@ -10,6 +13,8 @@ from datetime import datetime, timedelta
 import ccxt
 import pandas as pd
 from dotenv import load_dotenv
+
+from ai_analyzer import calc_r
 
 load_dotenv()
 
@@ -38,7 +43,20 @@ def make_okx() -> ccxt.okx:
     ex = ccxt.okx({"apiKey": key, "secret": secret, "password": passphrase, "enableRateLimit": True})
     if os.getenv("OKX_DEMO", "0") == "1":  # OKX 모의투자 계정 키일 때
         ex.set_sandbox_mode(True)
+    check_read_only(ex)
     return ex
+
+
+def check_read_only(ex: ccxt.okx) -> str:
+    """키 권한 확인. 'read_only' 외 권한(trade, withdraw)이 있으면 에러."""
+    perm = ex.private_get_account_config()["data"][0].get("perm", "")
+    extra = [p for p in perm.split(",") if p and p != "read_only"]
+    if extra:
+        raise PermissionError(
+            f"이 OKX API 키에 읽기 외 권한이 있습니다: {', '.join(extra)}. "
+            "OKX에서 '읽기(Read)' 권한만 있는 키를 새로 만들어 .env에 넣어주세요."
+        )
+    return perm
 
 
 def _paged(call, params: dict, cursor_field: str) -> list[dict]:
@@ -59,6 +77,7 @@ def fetch_swap_trades(ex: ccxt.okx) -> list[dict]:
     for p in rows:
         entry, exit_ = float(p.get("openAvgPx") or 0), float(p.get("closeAvgPx") or 0)
         side = p.get("direction") or ("long" if p.get("posSide") == "long" else "short")
+        c_ts, u_ts = int(p.get("cTime") or p["uTime"]), int(p["uTime"])
         trades.append({
             "trade_key": f"swap-{p['posId']}-{p['uTime']}",
             "traded_at": _kst(p["uTime"]),
@@ -70,6 +89,10 @@ def fetch_swap_trades(ex: ccxt.okx) -> list[dict]:
             "qty": float(p.get("closeTotalPos") or 0),
             "pnl": round(float(p.get("realizedPnl") or 0), 4),
             "pnl_pct": _pct(entry, exit_, side),
+            "opened_at": _kst(c_ts),
+            "holding_min": round((u_ts - c_ts) / 60000, 1),
+            "leverage": float(p.get("lever") or 1),
+            "roe_pct": round(float(p.get("pnlRatio") or 0) * 100, 2),  # 증거금 대비 수익률
             "source": "okx",
         })
     return trades
@@ -98,20 +121,20 @@ def fetch_spot_trades(ex: ccxt.okx) -> list[dict]:
     )
     orders["px"] = orders["notional"] / orders["sz"]
 
-    book: dict[str, list[float]] = {}  # instId -> [보유수량, 평균단가(수수료 포함)]
+    book: dict[str, list[float]] = {}  # instId -> [보유수량, 평균단가(수수료 포함), 첫 매수 시각]
     trades = []
     for o in orders.itertuples():
-        qty, avg = book.get(o.instId, [0.0, 0.0])
+        qty, avg, open_ts = book.get(o.instId, [0.0, 0.0, 0])
         if o.side == "buy":
             got = o.sz + o.fee_base             # 매수 수수료가 코인으로 빠지면 받은 수량 감소
             cost = o.notional - o.fee_quote     # USDT로 빠지면 원가 증가
             new_qty = qty + got
-            book[o.instId] = [new_qty, (qty * avg + cost) / new_qty]
+            book[o.instId] = [new_qty, (qty * avg + cost) / new_qty, open_ts if qty > 1e-12 else o.ts]
             continue
         matched = min(o.sz, qty)
         if matched <= 0:  # 조회 기간 이전에 산 물량 → 평단을 모르니 건너뜀
             continue
-        book[o.instId] = [qty - matched, avg]
+        book[o.instId] = [qty - matched, avg, open_ts]
         proceeds = o.px * matched + o.fee_quote * (matched / o.sz)  # 매도 수수료 차감
         trades.append({
             "trade_key": f"spot-{o.ordId}",
@@ -124,6 +147,10 @@ def fetch_spot_trades(ex: ccxt.okx) -> list[dict]:
             "qty": matched,
             "pnl": round(proceeds - avg * matched, 4),
             "pnl_pct": _pct(avg, o.px, "long"),
+            "opened_at": _kst(open_ts),
+            "holding_min": round((o.ts - open_ts) / 60000, 1),
+            "leverage": 1.0,
+            "roe_pct": _pct(avg, o.px, "long"),
             "source": "okx",
         })
     return trades
@@ -161,8 +188,11 @@ def make_dummy_trades(n: int = 30) -> list[dict]:
         qty = round(random.uniform(500, 3000) / entry, 4)
         pnl = (exit_ - entry) * qty * (1 if side == "long" else -1)
         when = now - timedelta(days=random.randint(0, 30), hours=random.randint(0, 23))
+        holding = round(10 ** random.uniform(0.5, 3.5), 1)  # 약 3분 ~ 2일
+        lev = random.choice([3, 5, 10]) if market == "swap" else 1
         reviewed = random.random() < 0.7
         tag = random.choice(DUMMY_TAGS) if reviewed else ""
+        stop = entry * (1 - random.uniform(0.005, 0.02) * (1 if side == "long" else -1)) if reviewed else None
         trades.append({
             "trade_key": f"dummy-{when.timestamp():.0f}-{random.randint(0, 10**9)}",
             "traded_at": when.strftime("%Y-%m-%d %H:%M"),
@@ -174,6 +204,12 @@ def make_dummy_trades(n: int = 30) -> list[dict]:
             "qty": qty,
             "pnl": round(pnl, 2),
             "pnl_pct": _pct(entry, exit_, side),
+            "opened_at": (when - timedelta(minutes=holding)).strftime("%Y-%m-%d %H:%M"),
+            "holding_min": holding,
+            "leverage": float(lev),
+            "roe_pct": round(_pct(entry, exit_, side) * lev, 2),
+            "stop_price": round(stop, 4) if stop else None,
+            "r_multiple": calc_r(entry, exit_, side, stop),
             "source": "dummy",
             "tags": tag,
             "rule_followed": ("X" if tag == "#뇌동매매" else random.choice(["O", "O", "X"])) if reviewed else "",
