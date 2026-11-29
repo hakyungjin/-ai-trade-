@@ -1,10 +1,10 @@
 """빅이벤트 리스너: 돌발 뉴스(트럼프 발언, 전쟁, 연준 긴급 조치, 거래소 해킹 등) 감시.
 
 실행 (앱과 별도 터미널):  python listener.py
-한 번만 확인:              python listener.py --once
+한 번만 확인 (RSS만):      python listener.py --once
 
 동작
-1. RSS 소스들을 주기적으로 조회 (전부 무료, API 키 불필요)
+1. 웹소켓 실시간 피드(Tree of Alpha, BWEnews) 상시 수신 + RSS 소스 주기 조회 (기본 무료)
 2. 키워드 점수로 중요도(상/중/하) 판정. 옵션: AI로 재분류 + 한 줄 요약 (LISTENER_AI=1)
 3. 새 헤드라인은 news 테이블에 저장
 4. 중요도 '상' + 최근 기사 → 빅이벤트 캘린더에 자동 등록 + 텔레그램 알림(설정 시)
@@ -13,7 +13,9 @@ import argparse
 import hashlib
 import json
 import os
+import queue
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -49,6 +51,15 @@ SOURCES = [
     {"name": "Cointelegraph", "url": "https://cointelegraph.com/rss"},
     {"name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/"},
 ]
+
+# 실시간 웹소켓 피드 (초 단위). X(트위터)·텔레그램·블로그·거래소 공지 등을 모아서 푸시.
+# login_env: 유료 구독 API 키를 넣을 .env 변수 (없으면 무료 피드로 접속)
+WS_SOURCES = [
+    {"name": "Tree News", "url": "wss://news.treeofalpha.com/ws", "login_env": "TREE_API_KEY"},
+    {"name": "BWEnews", "url": "wss://bwenews-api.bwe-ws.com/ws"},
+]
+# 작성자가 이 중 하나면 '트럼프 본인 게시물'로 취급 (소문자 비교)
+TRUMP_AUTHORS = ("@realdonaldtrump", "donald j. trump", "@potus", "@whitehouse")
 
 # 키워드 → 점수. 영어는 단어 경계로 매칭 (war ≠ award), 한국어는 포함 여부.
 KEYWORDS = {
@@ -176,16 +187,60 @@ def is_fresh(published_at: str | None, max_age_min: int, now: datetime | None = 
     return now - t <= timedelta(minutes=max_age_min)
 
 
-def poll_once(sources: list[dict] | None = None, fetch=fetch_source, use_ai: bool | None = None,
-              notify=send_telegram, log=print) -> list[dict]:
-    """모든 소스 1회 조회. 새로 저장된 항목 리스트 반환."""
+def process_items(items: list[dict], *, use_ai: bool, notify, log, max_age: int, alert_levels: set[str],
+                  now_str: str) -> list[dict]:
+    """헤드라인 목록 → 점수/AI 분류 → 저장 → (상) 캘린더 자동 등록 + 알림. 새로 저장된 항목 반환."""
+    new_items = []
+    seen = db.news_uids_exist([i["uid"] for i in items])
+    for item in items:
+        if item["uid"] in seen:
+            continue
+        score, importance, matched = score_headline(item["title"], item.get("kind", ""))
+        item.update(score=score, importance=importance, keywords=" ".join(matched), fetched_at=now_str)
+        fresh = is_fresh(item["published_at"], max_age)
+
+        if use_ai and fresh and importance != "하":  # 키워드로 걸러진 것만 AI 호출 (비용 절약)
+            try:
+                from ai_analyzer import classify_headline
+                item.update(classify_headline(item["title"], item["source"]))
+            except Exception as e:  # noqa: BLE001
+                log(f"AI 분류 실패: {e}")
+
+        if not db.insert_news(item):
+            continue
+        seen.add(item["uid"])
+        new_items.append(item)
+
+        if fresh and item["importance"] in alert_levels:
+            date_, _, hm = (item["published_at"] or now_str).partition(" ")
+            if item["importance"] == "상":
+                db.add_event(date_, f"[자동] {item['title'][:80]}", "상",
+                             item.get("summary") or item["source"], event_time=hm, source="auto",
+                             url=item.get("url"))
+            log(format_alert(item))
+            try:
+                if notify(format_alert(item)):
+                    db.mark_news_notified(item["uid"])
+            except Exception as e:  # noqa: BLE001
+                log(f"텔레그램 알림 실패: {e}")
+    return new_items
+
+
+def _settings(use_ai: bool | None) -> dict:
     load_dotenv(override=True)
     db.init_db()
-    use_ai = os.getenv("LISTENER_AI", "0") == "1" if use_ai is None else use_ai
-    max_age = int(os.getenv("LISTENER_MAX_AGE_MIN", "180"))
-    alert_levels = set(os.getenv("LISTENER_ALERT_LEVELS", "상").split(","))
-    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+    return {
+        "use_ai": os.getenv("LISTENER_AI", "0") == "1" if use_ai is None else use_ai,
+        "max_age": int(os.getenv("LISTENER_MAX_AGE_MIN", "180")),
+        "alert_levels": set(os.getenv("LISTENER_ALERT_LEVELS", "상").split(",")),
+        "now_str": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+    }
 
+
+def poll_once(sources: list[dict] | None = None, fetch=fetch_source, use_ai: bool | None = None,
+              notify=send_telegram, log=print) -> list[dict]:
+    """RSS 소스 1회 조회. 새로 저장된 항목 리스트 반환."""
+    cfg = _settings(use_ai)
     new_items = []
     for src in sources or load_sources():
         try:
@@ -193,56 +248,128 @@ def poll_once(sources: list[dict] | None = None, fetch=fetch_source, use_ai: boo
         except Exception as e:  # noqa: BLE001  소스 하나 실패해도 계속
             log(f"[{src['name']}] 조회 실패: {e}")
             continue
-        seen = db.news_uids_exist([i["uid"] for i in items])
-        for item in items:
-            if item["uid"] in seen:
-                continue
-            score, importance, matched = score_headline(item["title"], item.get("kind", ""))
-            item.update(score=score, importance=importance, keywords=" ".join(matched), fetched_at=now_str)
-            fresh = is_fresh(item["published_at"], max_age)
-
-            if use_ai and fresh and importance != "하":  # 키워드로 걸러진 것만 AI 호출 (비용 절약)
-                try:
-                    from ai_analyzer import classify_headline
-                    item.update(classify_headline(item["title"], item["source"]))
-                except Exception as e:  # noqa: BLE001
-                    log(f"AI 분류 실패: {e}")
-
-            if not db.insert_news(item):
-                continue
-            seen.add(item["uid"])
-            new_items.append(item)
-
-            if fresh and item["importance"] in alert_levels:
-                date_, _, hm = (item["published_at"] or now_str).partition(" ")
-                if item["importance"] == "상":
-                    db.add_event(date_, f"[자동] {item['title'][:80]}", "상",
-                                 item.get("summary") or item["source"], event_time=hm, source="auto",
-                                 url=item.get("url"))
-                log(format_alert(item))
-                try:
-                    if notify(format_alert(item)):
-                        db.mark_news_notified(item["uid"])
-                except Exception as e:  # noqa: BLE001
-                    log(f"텔레그램 알림 실패: {e}")
+        new_items += process_items(items, notify=notify, log=log, **cfg)
     return new_items
+
+
+# ---------- 웹소켓 (실시간) ----------
+def _first(d: dict, *keys):
+    for k in keys:
+        if d.get(k) not in (None, ""):
+            return d[k]
+    return None
+
+
+def _ts_to_kst(ts) -> str | None:
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        return None
+    if ts > 1e12:  # ms
+        ts /= 1000
+    return datetime.fromtimestamp(ts, KST).strftime("%Y-%m-%d %H:%M")
+
+
+def parse_ws_message(raw: str | bytes, source: dict) -> list[dict]:
+    """웹소켓 메시지(JSON 객체 또는 배열) → 헤드라인 목록. 형식이 달라도 흔한 필드명으로 최대한 해석."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []  # ping, 접속 안내 같은 텍스트 메시지
+    rows = data if isinstance(data, list) else [data]
+    items = []
+    for d in rows:
+        if not isinstance(d, dict):
+            continue
+        head = _clean(str(_first(d, "title", "news_title", "headline") or ""))
+        body = _clean(str(_first(d, "body", "text", "content", "description") or ""))
+        title = f"{head}: {body}" if head and body and body not in head else (body or head)
+        if not title:
+            continue
+        author = f"{head} {_first(d, 'author', 'source_name', 'source') or ''}".lower()
+        uid_src = _first(d, "_id", "id", "news_id") or f"{title}|{_first(d, 'time', 'timestamp', 'ts')}"
+        items.append({
+            "uid": hashlib.sha1(f"{source['name']}|{uid_src}".encode()).hexdigest(),
+            "source": f"{source['name']} · {_first(d, 'source', 'source_name') or 'live'}"[:80],
+            "kind": "trump" if any(a in author for a in TRUMP_AUTHORS) else "",
+            "title": title[:300],
+            "url": _first(d, "url", "link"),
+            "published_at": _ts_to_kst(_first(d, "time", "timestamp", "ts", "created_at")),
+        })
+    return items
+
+
+def start_ws(source: dict, out: "queue.Queue[list[dict]]", log=print) -> threading.Thread:
+    """웹소켓 수신 스레드 시작. 끊기면 5초 후 자동 재접속. 받은 헤드라인은 out 큐로."""
+    import websocket  # websocket-client
+
+    def on_open(ws):
+        log(f"[{source['name']}] 실시간 연결됨")
+        key = os.getenv(source.get("login_env", "") or "_none_")
+        if key:
+            ws.send(f"login {key}")
+
+    def on_message(ws, msg):
+        items = parse_ws_message(msg, source)
+        if items:
+            out.put(items)
+
+    app = websocket.WebSocketApp(
+        source["url"], header={"User-Agent": UA}, on_open=on_open, on_message=on_message,
+        on_error=lambda ws, e: log(f"[{source['name']}] 웹소켓 오류: {e}"),
+        on_close=lambda ws, code, msg: log(f"[{source['name']}] 연결 끊김, 재접속 시도"),
+    )
+    t = threading.Thread(target=app.run_forever, kwargs={"ping_interval": 30, "ping_timeout": 10, "reconnect": 5},
+                         daemon=True, name=f"ws-{source['name']}")
+    t.start()
+    return t
+
+
+def drain(q: "queue.Queue[list[dict]]", timeout: float, log=print, notify=send_telegram) -> list[dict]:
+    """큐에 쌓인 웹소켓 헤드라인 처리 (메인 스레드에서 순서대로 → DB 동시쓰기 없음)."""
+    batch = []
+    try:
+        batch += q.get(timeout=timeout)
+        while True:
+            batch += q.get_nowait()
+    except queue.Empty:
+        pass
+    if not batch:
+        return []
+    return process_items(batch, notify=notify, log=log, **_settings(None))
 
 
 def main():
     parser = argparse.ArgumentParser(description="빅이벤트 리스너")
-    parser.add_argument("--once", action="store_true", help="한 번만 확인하고 종료")
+    parser.add_argument("--once", action="store_true", help="RSS만 한 번 확인하고 종료")
     args = parser.parse_args()
     load_dotenv(override=True)
     interval = int(os.getenv("LISTENER_INTERVAL_SEC", "60"))
 
-    print(f"빅이벤트 리스너 시작 · 소스 {len(load_sources())}개 · {interval}초 간격 (Ctrl+C 종료)")
-    while True:
-        new = poll_once()
+    def report(new, label):
         counts = {lv: sum(i["importance"] == lv for i in new) for lv in ("상", "중", "하")}
-        print(f"{datetime.now(KST):%H:%M:%S} 새 헤드라인 {len(new)}건 {counts}")
-        if args.once:
-            break
-        time.sleep(interval)
+        print(f"{datetime.now(KST):%H:%M:%S} [{label}] 새 헤드라인 {len(new)}건 {counts}")
+
+    if args.once:
+        report(poll_once(), "RSS")
+        return
+
+    q: queue.Queue = queue.Queue()
+    ws_on = os.getenv("LISTENER_WS", "1") == "1"
+    if ws_on:
+        for src in WS_SOURCES:
+            start_ws(src, q)
+    print(f"빅이벤트 리스너 시작 · 실시간 {len(WS_SOURCES) if ws_on else 0}개 + RSS {len(load_sources())}개"
+          f"({interval}초 간격) · Ctrl+C 종료")
+
+    next_poll = 0.0
+    while True:
+        if time.time() >= next_poll:
+            report(poll_once(), "RSS")
+            next_poll = time.time() + interval
+        new = drain(q, timeout=1.0)
+        if new:
+            report(new, "실시간")
 
 
 if __name__ == "__main__":

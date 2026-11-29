@@ -29,7 +29,7 @@ def no_dotenv(monkeypatch):
     monkeypatch.setattr(listener, "load_dotenv", lambda *a, **k: None)
     for k in ("AI_PROVIDER", "GEMINI_API_KEY", "OPENAI_API_KEY", "OKX_API_KEY", "OKX_SECRET", "OKX_PASSPHRASE",
               "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "LISTENER_AI", "LISTENER_ALERT_LEVELS",
-              "LISTENER_MAX_AGE_MIN", "LISTENER_EXTRA_FEEDS"):
+              "LISTENER_MAX_AGE_MIN", "LISTENER_EXTRA_FEEDS", "TREE_API_KEY", "LISTENER_WS"):
         monkeypatch.delenv(k, raising=False)
 
 

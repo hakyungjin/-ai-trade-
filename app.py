@@ -193,7 +193,7 @@ with tab2:
                     st.caption(f"⚠️ {line}")
     with lc2:
         levels = st.multiselect("중요도", ["상", "중", "하"], default=["상", "중"], key="news_levels")
-    st.caption("상시 감시는 터미널에서 `python listener.py` 실행 (기본 60초 간격). "
+    st.caption("이 버튼은 RSS만 확인. 실시간(Tree of Alpha·BWEnews 웹소켓) 감시는 터미널에서 `python listener.py` 실행. "
                "'상' + 최근 3시간 내 기사는 캘린더에 [자동] 이벤트로 등록되고, 텔레그램 설정 시 알림이 갑니다.")
     news = db.load_news(limit=100, importance=levels)
     if news.empty:
