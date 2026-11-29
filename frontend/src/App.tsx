@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
-import { BarChart3, CalendarClock, NotebookPen } from "lucide-react";
+import { BarChart3, CalendarClock, NotebookPen, Wallet } from "lucide-react";
 import type { Market, Period } from "./types";
 import { JournalPage } from "./pages/Journal";
+import { PositionsPage } from "./pages/Positions";
 import { EventsPage } from "./pages/Events";
 import { StatsPage } from "./pages/Stats";
 import { Segmented, ToastProvider } from "./components/ui";
 
-type Tab = "journal" | "events" | "stats";
+type Tab = "positions" | "journal" | "events" | "stats";
 const TABS: { id: Tab; label: string; icon: typeof NotebookPen }[] = [
+  { id: "positions", label: "현재 포지션", icon: Wallet },
   { id: "journal", label: "매매일지 · 복기", icon: NotebookPen },
   { id: "events", label: "빅이벤트", icon: CalendarClock },
   { id: "stats", label: "통계 · AI", icon: BarChart3 },
@@ -67,11 +69,13 @@ export default function App() {
             ))}
           </nav>
           <div className="ml-auto flex flex-wrap items-center gap-2">
+            {(tab === "journal" || tab === "stats") && <>
             <Segmented<Period> size="sm" value={period} onChange={setPeriod}
               options={[{ value: "7d", label: "7일" }, { value: "30d", label: "30일" }, { value: "90d", label: "90일" }, { value: "all", label: "전체" }]} />
             <Segmented<"both" | Market> size="sm" value={marketValue}
               onChange={(v) => setMarkets(v === "both" ? ["swap", "spot"] : [v])}
               options={[{ value: "both", label: "전체" }, { value: "swap", label: "선물" }, { value: "spot", label: "현물" }]} />
+            </>}
             <button onClick={() => setPnlStyle((s) => (s === "kr" ? "global" : "kr"))}
               title="손익 색상: 수익=초록(글로벌) / 수익=빨강(국내)"
               className="rounded-lg border border-line px-2 py-1 text-xs text-muted hover:text-ink">
@@ -82,6 +86,7 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6">
+        {tab === "positions" && <PositionsPage />}
         {tab === "journal" && <JournalPage period={period} markets={markets} />}
         {tab === "events" && <EventsPage />}
         {tab === "stats" && <StatsPage period={period} markets={markets} />}
