@@ -3,6 +3,7 @@
 - 조회 API 2개(포지션 히스토리, 체결 히스토리)만 호출. 주문/출금 API는 코드에 없음.
 - 키에 거래(trade)·출금(withdraw) 권한이 있으면 조회 자체를 거부.
 
+- USDT 페어만 가져옴 (가격·손익 단위 통일). 코인 마진 선물, ETH-BTC 같은 페어는 건너뜀
 - 선물(swap): OKX 포지션 히스토리 = 진입가/청산가/실현손익이 이미 짝지어진 '청산된 포지션' 단위
 - 현물(spot): 체결 내역을 주문 단위로 합친 뒤, 매도 시점에 평균단가 대비 손익을 계산 (매수/매도 수수료 반영)
 """
@@ -71,10 +72,23 @@ def _paged(call, params: dict, cursor_field: str) -> list[dict]:
     return out
 
 
-def fetch_swap_trades(ex: ccxt.okx) -> list[dict]:
+QUOTE = "USDT"  # 모든 가격·손익은 USDT 기준. 다른 통화로 정산되는 상품은 건너뜀
+
+
+def is_usdt(inst_id: str) -> bool:
+    """USDT 페어만: BTC-USDT(현물), BTC-USDT-SWAP(USDT 마진 선물). BTC-USD-SWAP(코인 마진), ETH-BTC 등은 제외."""
+    parts = inst_id.split("-")
+    return len(parts) >= 2 and parts[1] == QUOTE
+
+
+def fetch_swap_trades(ex: ccxt.okx, skipped: set[str] | None = None) -> list[dict]:
     rows = _paged(ex.private_get_account_positions_history, {"instType": "SWAP"}, "uTime")
     trades = []
     for p in rows:
+        if not is_usdt(p["instId"]):  # 코인 마진 선물은 손익이 코인 단위라 제외
+            if skipped is not None:
+                skipped.add(p["instId"])
+            continue
         entry, exit_ = float(p.get("openAvgPx") or 0), float(p.get("closeAvgPx") or 0)
         side = p.get("direction") or ("long" if p.get("posSide") == "long" else "short")
         c_ts, u_ts = int(p.get("cTime") or p["uTime"]), int(p["uTime"])
@@ -98,8 +112,11 @@ def fetch_swap_trades(ex: ccxt.okx) -> list[dict]:
     return trades
 
 
-def fetch_spot_trades(ex: ccxt.okx) -> list[dict]:
+def fetch_spot_trades(ex: ccxt.okx, skipped: set[str] | None = None) -> list[dict]:
     fills = _paged(ex.private_get_trade_fills_history, {"instType": "SPOT"}, "billId")
+    if skipped is not None:
+        skipped.update(f["instId"] for f in fills if not is_usdt(f["instId"]))
+    fills = [f for f in fills if is_usdt(f["instId"])]  # ETH-BTC, BTC-USDC 등은 제외
     if not fills:
         return []
     df = pd.DataFrame(fills)
@@ -156,14 +173,16 @@ def fetch_spot_trades(ex: ccxt.okx) -> list[dict]:
     return trades
 
 
-def fetch_okx_trades(include_spot: bool = True, include_swap: bool = True) -> list[dict]:
+def fetch_okx_trades(include_spot: bool = True, include_swap: bool = True) -> tuple[list[dict], list[str]]:
+    """(USDT 매매 목록, 건너뛴 USDT 외 상품 목록)."""
     ex = make_okx()
-    trades = []
+    trades: list[dict] = []
+    skipped: set[str] = set()
     if include_swap:
-        trades += fetch_swap_trades(ex)
+        trades += fetch_swap_trades(ex, skipped)
     if include_spot:
-        trades += fetch_spot_trades(ex)
-    return trades
+        trades += fetch_spot_trades(ex, skipped)
+    return trades, sorted(skipped)
 
 
 # ---------- 더미 데이터 ----------
